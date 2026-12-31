@@ -3,7 +3,8 @@ import { mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 
-const SCHEMA = `
+// Each entry upgrades the database by one version. Append; never edit.
+const MIGRATIONS = [`
 CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE keys(id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, host TEXT NOT NULL, header TEXT NOT NULL,
   prefix TEXT NOT NULL, secret TEXT NOT NULL, hint TEXT NOT NULL, created INTEGER NOT NULL, used INTEGER);
@@ -23,8 +24,9 @@ CREATE INDEX asks_open ON asks(status);
 CREATE TABLE events(id INTEGER PRIMARY KEY, run TEXT, task TEXT, ts INTEGER NOT NULL, type TEXT NOT NULL, text TEXT NOT NULL,
   cost REAL NOT NULL DEFAULT 0);
 CREATE INDEX events_run ON events(run, id);
-CREATE INDEX events_ts ON events(ts);
-PRAGMA user_version = 1;`;
+CREATE INDEX events_ts ON events(ts);`,
+`ALTER TABLE keys ADD COLUMN service TEXT;
+ALTER TABLE keys ADD COLUMN extra TEXT NOT NULL DEFAULT '{}';`];
 
 export const newId = () => randomBytes(9).toString('base64url');
 
@@ -32,7 +34,7 @@ export function openDb(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const sql = new DatabaseSync(join(dir, 'dispatch.db'));
   sql.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
-  if (sql.prepare('PRAGMA user_version').get().user_version === 0) sql.exec(`BEGIN; ${SCHEMA} COMMIT;`);
+  for (let v = sql.prepare('PRAGMA user_version').get().user_version; v < MIGRATIONS.length; v++) sql.exec(`BEGIN; ${MIGRATIONS[v]} PRAGMA user_version=${v + 1}; COMMIT;`);
   const cache = new Map();
   const stmt = q => cache.get(q) ?? cache.set(q, sql.prepare(q)).get(q);
   const db = {

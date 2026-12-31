@@ -90,7 +90,7 @@ export function openEngine({ db, gateway, event, changed, log }) {
       return;
     }
     if (!(e instanceof NeedsPerson)) {
-      const message = e instanceof Anthropic.AuthenticationError ? 'Anthropic rejected the key. Replace it in Keys, then try again.'
+      const message = e instanceof Anthropic.AuthenticationError ? 'Anthropic rejected the key. Replace it in Apps, then try again.'
         : e instanceof Anthropic.APIError ? `The model service refused the request: ${e.error?.error?.message ?? e.message}` : 'Something went wrong inside Dispatch. The server log has the details.';
       if (!(e instanceof Anthropic.APIError)) log(e);
       e = new NeedsPerson('blocked', { message });
@@ -121,7 +121,7 @@ export function openEngine({ db, gateway, event, changed, log }) {
       run, task, mode, model, effort, maxOut: 8000, signal,
       body: {
         system: PLANNER, output_config: format(PLAN_SCHEMA),
-        messages: [{ role: 'user', content: `Today is ${today()}.\nTools each agent has: ${[a.web && 'web search and reading pages', ...services.map(s => `the ${s} API`)].filter(Boolean).join(', ') || 'none'}.\n${a.instructions ? `Standing instructions: ${a.instructions}\n` : ''}\nGoal:\n${run.goal}` }],
+        messages: [{ role: 'user', content: `Today is ${today()}.\nTools each agent has: ${[a.web && 'web search and reading pages', ...services].filter(Boolean).join(', ') || 'none'}.\n${a.instructions ? `Standing instructions: ${a.instructions}\n` : ''}\nGoal:\n${run.goal}` }],
       },
     });
     if (refused(run, msg)) return;
@@ -170,7 +170,7 @@ export function openEngine({ db, gateway, event, changed, log }) {
       { type: 'web_fetch_20260318', name: 'web_fetch', max_uses: mode.searches, max_content_tokens: 20_000 });
     if (services.length) tools.push({
       name: 'call_service',
-      description: `Call a connected service's HTTP API. Sign-in is added automatically, so never ask for or include credentials. GET runs at once. Any other method waits for a person to approve it. Services: ${services.map(s => `${s.name} (${s.host})`).join(', ')}.`,
+      description: `Call a connected service's HTTP API. Sign-in is added automatically, so never ask for or include credentials. Reading runs at once. Anything that sends or changes something waits for a person to approve it.\n\n${gateway.describe(agent)}`,
       input_schema: json({
         service: { type: 'string', enum: services.map(s => s.name) }, method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] },
         path: { type: 'string', description: 'Path and query, starting with /' }, body: { type: 'string', description: 'JSON body for methods other than GET' },
@@ -227,7 +227,7 @@ export function openEngine({ db, gateway, event, changed, log }) {
     const s = task.state;
     const agent = run.agent;
     let pending = false;
-    await Promise.all(calls.map(async c => {
+    const settled = await Promise.allSettled(calls.map(async c => {
       if (s.results[c.id]) return;
       const done = (content, is_error = false) => { s.results[c.id] = { type: 'tool_result', tool_use_id: c.id, content, is_error }; save(task); };
       let call;
@@ -245,19 +245,22 @@ export function openEngine({ db, gateway, event, changed, log }) {
         if (!answer.yes) return done(`A person declined this action.${answer.note ? ` They said: ${answer.note}` : ''}`, true);
         // If the app died mid-request, the action may have happened. Never send it twice.
         if (a.status === 'sending') return done('The app restarted while this was being sent. It may or may not have gone through. Do not repeat it; check with a GET if possible and report this.', true);
-        db.update('asks', id, { status: 'sending' });
       }
       try {
-        const r = await gateway.send(call, signal);
+        const cred = await gateway.credential(call.key); // before 'sending', so a failed sign-in is safe to retry
+        if (call.risky) db.update('asks', `${task.id}:${c.id}`, { status: 'sending' });
+        const r = await gateway.send(call, signal, cred);
         event(run.id, task.id, 'call', `${label} → ${r.status}`);
         done(r.text, !r.ok);
       } catch (e) {
-        if (signal.aborted) throw e;
+        if (signal.aborted || e instanceof NeedsPerson) throw e;
         event(run.id, task.id, 'call', `${label} → failed`);
         done(`Request failed: ${e.cause?.message ?? e.message}`, true);
       }
       if (call.risky) db.update('asks', `${task.id}:${c.id}`, { status: 'closed' });
     }));
+    const stuck = settled.find(r => r.status === 'rejected');
+    if (stuck) throw stuck.reason;
     if (pending) throw new NeedsPerson('action');
     s.messages.push({ role: 'user', content: calls.map(c => s.results[c.id]) });
     s.results = {};

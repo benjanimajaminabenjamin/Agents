@@ -4,7 +4,7 @@ Run, watch and manage autonomous agents. Describe the result you want, press Run
 
 - **Runs**: start work, see what is happening, answer anything that needs you.
 - **Agents**: saved instructions, a cost level and what each agent can reach.
-- **Keys**: credentials, encrypted. Agents never see them.
+- **Apps**: what agents can use. Sign-ins are encrypted, and agents never see them.
 
 ## Try it
 
@@ -18,6 +18,22 @@ Needs Node 22.13 or later.
     APP_PASSWORD='choose-a-long-one' npm start
 
 Open http://localhost:3000 and paste an Anthropic API key. If you leave out `APP_PASSWORD`, one is created and printed.
+
+## Connect apps
+
+Open **Apps**, pick one and follow its steps. Turn it on for an agent under **Agents**. Every app needs credentials you create in that service.
+
+| App | How it connects | Good to know |
+|---|---|---|
+| Outlook, Google, TikTok | Sign in on their page, using an app you register with them | TikTok is read-only here and needs Dispatch on https |
+| Bank and credit cards | Sign in to your bank on Plaid's page | Read-only: balances, transactions, payments due. No card numbers, payments or transfers |
+| GitHub, Slack, Notion, Stripe | Paste a token | |
+| AWS | Access key | Start with the ReadOnlyAccess policy |
+| Telegram | Bot token | A bot, not your personal account |
+| Instagram | Token from your Meta app | Business and creator accounts only |
+| WhatsApp | WhatsApp Business token | Sends only. Personal accounts and received messages are not available |
+| Signal | A bridge you run (signal-cli-rest-api) | Unofficial: Signal has no API |
+| Another service | Address and key | Any HTTPS API |
 
 ## Deploy it
 
@@ -34,7 +50,7 @@ Always put HTTPS in front of it when it is reachable from the internet. To back 
 | Variable | Default | |
 |---|---|---|
 | `APP_PASSWORD` | created on first start | Sign-in password. Changing it signs everyone out. |
-| `APP_SECRET` | created in the data folder | Encrypts saved keys. Set it yourself so it is not stored beside the data. |
+| `APP_SECRET` | created in the data folder | Encrypts saved sign-ins. Set it yourself so it is not stored beside the data. |
 | `ANTHROPIC_API_KEY` | | Used if no key is connected in the app. |
 | `DATA_DIR`, `PORT`, `HOST` | `./data`, `3000`, `0.0.0.0` | |
 | `TRUST_PROXY` | | Set to `1` only behind a proxy that sets `X-Forwarded-*`. |
@@ -52,6 +68,7 @@ Always put HTTPS in front of it when it is reachable from the internet. To back 
 | Agent pool | One agent per ready step, up to your limit | `server/engine.js` |
 | Gateway | Adds credentials, reserves budget before each call, records cost, holds changes for approval | `server/gateway.js` |
 | Checker | Reviews work, sends it back with a note, moves up a model, and asks you after three tries | `server/engine.js` |
+| Apps | One entry per app: how to connect, sign requests, and tell reading from changing | `server/catalog.js` |
 | Cost levels | The only place models, prices and limits are set | `server/modes.js` |
 
 | | Save | Balanced | Best |
@@ -66,7 +83,7 @@ Always put HTTPS in front of it when it is reachable from the internet. To back 
 - **One process.** Agents mostly wait on the network, so one instance can run many at once (the setting allows 100), but your Anthropic rate limit usually comes first. Running several instances would need a shared database.
 - **One user.** Everyone with the password has full access.
 - **Budgets are strict but not exact.** The most a call's text could cost is reserved first. Web search fees and pages read inside a call are only known afterwards, so a run can pass its limit slightly.
-- **GET means read.** GET requests to your services run without asking. Give agents keys with the least access they need.
+- **Reading runs without asking.** Each app in the catalog defines what counts as reading. For a service you add yourself, every GET does. Give agents the least access they need.
 - **Web search** must be allowed for your organization in the Claude Console.
 - **Data retention.** Opus 5.6 needs 30-day data retention on your Anthropic account.
 - Declined model requests on Sonnet and Opus are retried on Anthropic's recommended fallback model.

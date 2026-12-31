@@ -2,12 +2,11 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createServer } from 'node:http';
 import { createApp } from '../server/app.js';
 import { startFake, kindOf } from './fake-model.js';
 
-const api = createServer((q, s) => { q.resume(); s.writeHead(q.method === 'GET' ? 200 : 201, { 'content-type': 'application/json' }); s.end('{"ok":true}'); });
-await new Promise(r => api.listen(0, '127.0.0.1', r));
+// Calls to connected apps are answered here and never leave this machine.
+const outbound = async () => Response.json({ ok: true });
 
 const all = b => JSON.stringify(b.messages);
 const fake = await startFake(b => {
@@ -22,7 +21,7 @@ const fake = await startFake(b => {
   return { text: `This is a **simulated** answer, so you can see how a finished run looks.\n\n## Recommendation\n\nChoose **Option A** for a small team. It costs the least and covers every need on the list.\n\n| Option | Price per month | Best for |\n|---|---|---|\n| Option A | $12 | Small teams |\n| Option B | $30 | Larger teams with strict access rules |\n| Option C | $18 | Teams that already use it elsewhere |\n\n## Why\n\n- Setup takes less than an hour\n- Data can be exported at any time\n- Option B adds controls a small team is unlikely to use\n\nSource: [example.com](https://example.com)` };
 }, { delay: Number(process.env.DEMO_DELAY ?? 2500) });
 process.env.ANTHROPIC_BASE_URL = fake.url;
-const env = { ...process.env, DEMO: '1', APP_PASSWORD: process.env.APP_PASSWORD || 'demo-password', ANTHROPIC_API_KEY: 'sk-ant-demo', ALLOW_HTTP_SERVICES: '1' };
-const app = createApp({ dir: mkdtempSync(join(tmpdir(), 'dispatch-demo-')), env });
+const env = { ...process.env, DEMO: '1', APP_PASSWORD: process.env.APP_PASSWORD || 'demo-password', ANTHROPIC_API_KEY: 'sk-ant-demo' };
+const app = createApp({ dir: mkdtempSync(join(tmpdir(), 'dispatch-demo-')), env, outbound });
 const port = await app.start(Number(process.env.PORT || 3000), '127.0.0.1');
-console.log(`Demo: http://localhost:${port}   password: ${env.APP_PASSWORD}   (add a key named GitHub at 127.0.0.1:${api.address().port} to try approvals)`);
+console.log(`Demo: http://localhost:${port}   password: ${env.APP_PASSWORD}   (connect GitHub under Apps to try approvals)`);

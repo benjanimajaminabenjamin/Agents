@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/app.js';
 import { costOf } from '../server/modes.js';
+import { CATALOG, isAllowed, isRead, locate } from '../server/catalog.js';
+import { signAws } from '../server/sigv4.js';
+import { openDb } from '../server/db.js';
 import { startFake, kindOf } from './fake-model.js';
 
 const PASSWORD = 'correct-horse-battery', cleanups = [];
@@ -13,11 +16,11 @@ after(async () => { for (const c of cleanups.reverse()) await c(); });
 const pass = { text: '{"verdict":"pass","note":""}' };
 const until = async (fn, ms = 8000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`timed out: ${fn}`); await new Promise(r => setTimeout(r, 25)); } };
 
-async function setup(script, { dir = mkdtempSync(join(tmpdir(), 'dispatch-')), env = {} } = {}) {
+async function setup(script, { dir = mkdtempSync(join(tmpdir(), 'dispatch-')), env = {}, outbound } = {}) {
   const fake = await startFake(script);
   process.env.ANTHROPIC_BASE_URL = fake.url;
   const logs = [];
-  const app = createApp({ dir, env: { APP_PASSWORD: PASSWORD, ANTHROPIC_API_KEY: 'sk-ant-good', ALLOW_HTTP_SERVICES: '1', ...env }, log: m => logs.push(m) });
+  const app = createApp({ dir, env: { APP_PASSWORD: PASSWORD, ANTHROPIC_API_KEY: 'sk-ant-good', ALLOW_HTTP_SERVICES: '1', ...env }, log: m => logs.push(m), outbound });
   const base = `http://127.0.0.1:${await app.start(0, '127.0.0.1')}`;
   let cookie = '', closed = false;
   const raw = (method, path, body = method === 'POST' ? {} : undefined, headers = {}) => fetch(base + path, { method, headers: { cookie, ...(body !== undefined && { 'content-type': 'application/json' }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -170,7 +173,7 @@ test('outages are retried and bad keys ask for help', async () => {
   const id = await x.run('save');
   await x.reach(id, 'waiting');
   const [ask] = (await x.state()).asks;
-  assert.match(ask.payload.message, /Replace it in Keys/);
+  assert.match(ask.payload.message, /Replace it in Apps/);
   await x.api('POST', `asks/${ask.id}`, { yes: true });
   await x.reach(id, 'done');
 });
@@ -213,4 +216,111 @@ test('prices match the published rates', () => {
   assert.equal(costOf('claude-opus-5-6', { input_tokens: 1e6, output_tokens: 1e6 }), 24);
   assert.ok(Math.abs(costOf('claude-haiku-5-5', { input_tokens: 0, cache_read_input_tokens: 200_000, output_tokens: 0 }) - 0.01) < 1e-9);
   assert.equal(costOf('claude-sonnet-5-6', { input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: 3 } }), 0.03);
+});
+
+// Stand-in for the outside world: records each call and answers with reply(url, call).
+const world = reply => { const calls = []; return { calls, outbound: async (url, o = {}) => { const c = { url: new URL(url), method: o.method ?? 'GET', headers: o.headers ?? {}, body: o.body }; calls.push(c); const r = await reply(c.url, c); return r instanceof Response ? r : Response.json(r); } }; };
+const use = async (x, app) => { const k = (await x.state()).keys.find(k => k.service === app); return (await x.api('POST', 'agents', { name: `With ${app}`, mode: 'save', web: false, keys: [k.id] })).id; };
+const calling = (service, ...inputs) => b => kindOf(b) === 'check' ? pass : b.messages.length === 1 ? { text: 'x', tools: inputs.map(i => ({ name: 'call_service', input: { service, method: 'GET', ...i } })) } : { text: 'done' };
+
+test('apps: what reads, what needs approval and what is refused', () => {
+  const x = { env: 'production', region: 'us-east-1', phone: '12345', host: 'signal.test', number: '+15550100000' };
+  const kind = (id, method, path) => { const u = locate(CATALOG[id], x, path); return !isAllowed(CATALOG[id], method, u) ? 'no' : isRead(CATALOG[id], method, u) ? 'read' : 'ask'; };
+  for (const [id, method, path, want] of [
+    ['telegram', 'GET', '/getUpdates', 'read'], ['telegram', 'GET', '/sendMessage?chat_id=1&text=hi', 'ask'], ['telegram', 'GET', '/getManagedBotToken', 'no'], ['telegram', 'GET', '/a/b', 'no'],
+    ['bank', 'POST', '/accounts/get', 'read'], ['bank', 'POST', '/transfer/create', 'no'], ['bank', 'POST', '/item/remove', 'no'], ['bank', 'GET', '/accounts/get', 'no'],
+    ['instagram', 'GET', '/v27.0/me/media', 'read'], ['instagram', 'GET', '/v27.0/me/media?method=post', 'ask'], ['instagram', 'GET', '/refresh_access_token', 'no'], ['whatsapp', 'GET', '/v23.0/1/messages?Method=POST', 'ask'],
+    ['slack', 'GET', '/api/conversations.history?channel=C', 'read'], ['slack', 'GET', '/api/chat.postMessage?text=x', 'ask'],
+    ['tiktok', 'POST', '/v2/video/list/', 'read'], ['tiktok', 'POST', '/v2/oauth/revoke/', 'no'],
+    ['aws', 'GET', '/ec2/?Action=DescribeInstances', 'read'], ['aws', 'GET', '/ec2/?Action=TerminateInstances', 'ask'], ['aws', 'GET', '/ec2/?Action=ListX&Action=DeleteX', 'ask'], ['aws', 'GET', '/ec2/?action=DeleteX', 'ask'], ['aws', 'GET', '/sts/?Action=GetSessionToken', 'no'], ['aws', 'POST', '/sts/', 'no'],
+    ['outlook', 'POST', '/v1.0/me/sendMail', 'ask'], ['github', 'DELETE', '/repos/a/b', 'ask'], ['notion', 'POST', '/v1/search', 'read'], ['notion', 'POST', '/v1/pages', 'ask'],
+  ]) assert.equal(kind(id, method, path), want, `${id} ${method} ${path}`);
+  for (const id of Object.keys(CATALOG)) for (const path of ['//evil.test/x', '/\\evil.test/x', 'https://evil.test/', '@evil.test/']) {
+    let u; try { u = locate(CATALOG[id], x, path); } catch { continue; }
+    assert.ok(!u.hostname.includes('evil'), `${id} ${path}`);
+  }
+});
+
+test('AWS signatures match the published example', () => {
+  const r = signAws({ method: 'GET', url: 'https://iam.amazonaws.com/?Action=ListUsers&Version=2010-05-08', type: 'application/x-www-form-urlencoded; charset=utf-8', region: 'us-east-1', service: 'iam', keyId: 'AKIDEXAMPLE', secret: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY', now: new Date('2015-08-30T12:36:00Z') });
+  assert.match(r.headers.authorization, /Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7$/);
+});
+
+test('token apps are tested, then saved encrypted; the token stays out of sight', async () => {
+  const tok = '123456:AbCdEfGhIjKlMnOp';
+  const w = world(u => u.pathname.includes('wrong') ? new Response('{"ok":false}', { status: 401 }) : u.pathname.endsWith('/getMe') ? { ok: true, result: { username: 'my_bot' } } : { ok: true, url: u.href });
+  const x = await setup(calling('Telegram', { path: '/getUpdates' }, { path: '/sendMessage?chat_id=1&text=hi' }), { outbound: w.outbound });
+  await assert.rejects(x.api('POST', 'connect/telegram', { fields: { token: 'nope' } }), /does not look right/);
+  await assert.rejects(x.api('POST', 'connect/telegram', { fields: { token: '1:wrong' } }), /did not accept/);
+  await assert.rejects(x.api('POST', 'connect/constructor', { fields: {} }), /not in the list/);
+  await x.api('POST', 'connect/telegram', { fields: { token: tok } });
+  const k = (await x.state()).keys.find(k => k.service === 'telegram');
+  assert.equal(k.account, '@my_bot');
+  const id = await x.run('save', 'Reply', await use(x, 'telegram'));
+  await x.reach(id, 'waiting');
+  assert.ok(!w.calls.some(c => c.url.pathname.endsWith('sendMessage')));
+  const [ask] = (await x.state()).asks;
+  await x.api('POST', `asks/${encodeURIComponent(ask.id)}`, { yes: true });
+  await x.reach(id, 'done');
+  assert.equal(w.calls.filter(c => c.url.pathname === `/bot${tok}/sendMessage`).length, 1);
+  assert.ok(!(JSON.stringify(x.fake.requests) + JSON.stringify(await x.state()) + JSON.stringify(await x.api('GET', `runs/${id}`))).includes('AbCdEfGh'));
+  for (const f of readdirSync(x.dir)) assert.ok(!readFileSync(join(x.dir, f)).includes('AbCdEfGh'), f);
+});
+
+test('sign-in apps: one-time state, shared renewal, and a clear ask when access is revoked', async () => {
+  let revoked = false, n = 0;
+  const w = world(async (u, c) => {
+    if (!u.pathname.endsWith('/token')) return { mail: 'me@example.com', ok: true };
+    const q = new URLSearchParams(c.body);
+    if (q.get('grant_type') === 'authorization_code') return { access_token: 'access-one', refresh_token: 'refresh-one', expires_in: 1 };
+    await new Promise(r => setTimeout(r, 30));
+    return revoked ? new Response('{"error":"invalid_grant"}', { status: 400 }) : { access_token: `access-new-${++n}`, refresh_token: 'refresh-two', expires_in: 60 };
+  });
+  const x = await setup(calling('Outlook', { path: '/v1.0/me/messages' }, { path: '/v1.0/me/events' }), { outbound: w.outbound });
+  const fields = { clientId: 'client-1', clientSecret: 'client-secret-1' };
+  const start = async () => { const r = await x.raw('POST', '/api/connect/outlook', { fields }, { origin: x.base }); return new URL((await r.json()).redirect); };
+  const back = q => fetch(`${x.base}/oauth/callback?${new URLSearchParams(q)}`, { redirect: 'manual' });
+  const u = await start(), state = u.searchParams.get('state');
+  assert.equal(u.searchParams.get('redirect_uri'), `${x.base}/oauth/callback`); assert.equal(u.searchParams.get('code_challenge_method'), 'S256'); assert.ok(!u.href.includes('client-secret'));
+  const forged = await back({ state: 'guess', code: 'c' });
+  assert.match(forged.headers.get('location'), /^\/#apps-\w+$/);
+  assert.match((await x.api('GET', `notes/${forged.headers.get('location').split('-')[1]}`)).text, /expired/);
+  assert.equal((await back({ state, code: 'c' })).headers.get('location'), '/#apps');
+  assert.notEqual((await back({ state, code: 'c' })).headers.get('location'), '/#apps');
+  const denied = await back({ state: (await start()).searchParams.get('state'), error: 'access_denied' });
+  assert.match((await x.api('GET', `notes/${denied.headers.get('location').split('-')[1]}`)).text, /declined/);
+  assert.equal((await x.state()).keys.filter(k => k.service === 'outlook')[0].account, 'me@example.com');
+  const agent = await use(x, 'outlook');
+  await x.reach(await x.run('save', 'Read', agent), 'done');
+  assert.equal(n, 1); // two calls at once, one renewal
+  assert.ok(w.calls.filter(c => /me\/(messages|events)$/.test(c.url.pathname)).every(c => c.headers.authorization === 'Bearer access-new-1'));
+  revoked = true;
+  await x.reach(await x.run('save', 'Read again', agent), 'waiting');
+  const s = await x.state();
+  assert.match(s.asks[0].payload.message, /Reconnect it in Apps/); assert.equal(s.keys.find(k => k.service === 'outlook').broken, true);
+});
+
+test('bank: sign-in on Plaid, read-only, credentials added on the way out', async () => {
+  let finished = false;
+  const w = world(u => ({ '/link/token/create': { link_token: 'link-1', hosted_link_url: 'https://secure.plaid.com/hl/1' }, '/link/token/get': { link_sessions: finished ? [{ results: { item_add_results: [{ public_token: 'public-1' }] } }] : [] }, '/item/public_token/exchange': { access_token: 'access-bank-secret' } })[u.pathname] ?? { accounts: [] });
+  const x = await setup(calling('Bank and credit cards', { method: 'POST', path: '/accounts/get', body: '{}' }, { method: 'POST', path: '/transfer/create', body: '{}' }), { outbound: w.outbound });
+  const r = await x.api('POST', 'connect/bank', { fields: { clientId: 'cid', clientSecret: 'plaid-secret', env: 'production', country: 'US' } });
+  assert.equal(r.open, 'https://secure.plaid.com/hl/1');
+  await assert.rejects(x.api('POST', 'connect/bank/finish', { pending: r.pending }), /not finished/);
+  finished = true;
+  await x.api('POST', 'connect/bank/finish', { pending: r.pending });
+  await x.reach(await x.run('save', 'Balances', await use(x, 'bank')), 'done');
+  const c = w.calls.at(-1);
+  assert.equal(c.url.href, 'https://production.plaid.com/accounts/get'); assert.deepEqual(JSON.parse(c.body), { access_token: 'access-bank-secret' }); assert.equal(c.headers['PLAID-SECRET'], 'plaid-secret');
+  assert.ok(!w.calls.some(c => c.url.pathname.startsWith('/transfer'))); assert.match(JSON.stringify(x.fake.requests), /does not allow POST/);
+  assert.ok(!JSON.stringify(x.fake.requests).includes('bank-secret'));
+});
+
+test('a database from the first version upgrades in place', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dispatch-')), old = openDb(dir);
+  old.insert('keys', { id: 'k', kind: 'service', name: 'Box', host: 'a.test', header: 'h', prefix: '', secret: 's', hint: '', created: 1 });
+  for (const q of ['ALTER TABLE keys DROP COLUMN service', 'ALTER TABLE keys DROP COLUMN extra', 'PRAGMA user_version=1']) old.run(q);
+  old.close();
+  const db = openDb(dir), k = db.get('SELECT * FROM keys');
+  assert.deepEqual([k.name, k.service, k.extra], ['Box', null, '{}']); db.close();
 });

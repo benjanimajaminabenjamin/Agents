@@ -5,6 +5,8 @@ import { openVault } from './vault.js';
 import { openGateway } from './gateway.js';
 import { openEngine } from './engine.js';
 import { MODES } from './modes.js';
+import { publicCatalog } from './catalog.js';
+import { openConnect, ConnectError } from './connect.js';
 
 const FILES = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/app.css': ['app.css', 'text/css; charset=utf-8'], '/inter.woff2': ['inter.woff2', 'font/woff2'], '/icon.svg': ['icon.svg', 'image/svg+xml'] };
 const HEADERS = {
@@ -21,7 +23,7 @@ const str = (v, name, max, min = 1) => {
 const num = (v, name, min, max) => { if (typeof v !== 'number' || !(v >= min && v <= max)) throw new Bad(400, `${name} must be between ${min} and ${max}.`); return v; };
 const modeOf = v => { if (!Object.hasOwn(MODES, v)) throw new Bad(400, 'Choose a mode.'); return v; };
 
-export function createApp({ dir, env = process.env, log = console.log }) {
+export function createApp({ dir, env = process.env, log = console.log, outbound = fetch }) {
   const vault = openVault({ dir, secret: env.APP_SECRET, password: env.APP_PASSWORD, log });
   const db = openDb(dir);
   const listeners = new Set();
@@ -32,7 +34,8 @@ export function createApp({ dir, env = process.env, log = console.log }) {
     setTimeout(() => { queued = false; for (const r of listeners) r.write('data: 1\n\n'); }, 150).unref();
   };
   const event = (run, task, type, text, cost = 0) => { db.insert('events', { run, task, ts: Date.now(), type, text, cost }); changed(); };
-  const gateway = openGateway({ db, vault, env, event });
+  const gateway = openGateway({ db, vault, env, event, outbound });
+  const connect = openConnect({ db, vault, gateway, outbound, demo: env.DEMO === '1', changed });
   const engine = openEngine({ db, gateway, event, changed, log });
   if (!db.setting('seeded')) {
     db.insert('agents', { id: newId(), name: 'General', instructions: '', mode: 'balanced', budget: null, web: 1, keys: '[]', created: Date.now() });
@@ -60,8 +63,10 @@ export function createApp({ dir, env = process.env, log = console.log }) {
       runs: db.all(`${RUN} ORDER BY r.created DESC LIMIT 100`),
       asks: db.all(`SELECT a.id,a.run,a.kind,a.payload,a.created,r.goal,t.title FROM asks a JOIN runs r ON r.id=a.run JOIN tasks t ON t.id=a.task WHERE a.status='open' ORDER BY a.created`).map(a => ({ ...a, payload: JSON.parse(a.payload) })),
       agents: db.all('SELECT * FROM agents ORDER BY created').map(agentOut),
-      keys: db.all('SELECT id,kind,name,host,header,prefix,hint,created,used FROM keys ORDER BY kind,created'),
+      keys: db.all('SELECT id,kind,service,name,host,hint,extra,created,used FROM keys ORDER BY kind,created').map(({ extra, ...k }) => { const x = JSON.parse(extra); return { ...k, account: x.account ?? '', broken: !!x.broken }; }),
+      catalog: publicCatalog,
     }),
+    'GET notes/:id': id => { const k = `/#apps-${id}`, text = notes.get(k) ?? ''; notes.delete(k); return { text }; },
     'GET runs/:id': id => {
       const run = db.get(`${RUN} WHERE r.id=?`, id) ?? need('runs', id);
       return {
@@ -81,6 +86,8 @@ export function createApp({ dir, env = process.env, log = console.log }) {
     'POST agents': (_, b) => { const a = agentIn(b), id = newId(); uniqueName('agents', a.name); db.insert('agents', { id, ...a, created: Date.now() }); changed(); return { id }; },
     'PUT agents/:id': (id, b) => { need('agents', id); const a = agentIn(b); uniqueName('agents', a.name, id); db.update('agents', id, a); changed(); },
     'DELETE agents/:id': id => { need('agents', id); if (db.get('SELECT count(*) n FROM agents').n === 1) throw new Bad(400, 'Keep at least one agent.'); db.run('DELETE FROM agents WHERE id=?', id); changed(); },
+    'POST connect/:id': (id, b, req) => connect.begin(id, b, req.headers.origin),
+    'POST connect/:id/finish': (_, b) => connect.finishBank(b.pending),
     'POST keys/model': async (_, b) => {
       const secret = cleanSecret(b.secret);
       try { await gateway.testModelKey(secret); } catch (e) { throw new Bad(400, e.status === 401 || e.status === 403 ? 'Anthropic did not accept that key.' : 'Could not reach Anthropic to check the key. Try again.'); }
@@ -101,7 +108,7 @@ export function createApp({ dir, env = process.env, log = console.log }) {
       db.insert('keys', { id, kind: 'service', name, host, header, prefix, ...seal(id, secret), created: Date.now() });
       changed(); return { id };
     },
-    'PUT keys/:id': (id, b) => { need('keys', id); db.update('keys', id, seal(id, cleanSecret(b.secret))); changed(); },
+    'PUT keys/:id': (id, b) => { if (need('keys', id).service) throw new Bad(400, 'Reconnect this app instead.'); db.update('keys', id, seal(id, cleanSecret(b.secret))); changed(); },
     'DELETE keys/:id': id => {
       need('keys', id);
       db.tx(() => {
@@ -120,6 +127,7 @@ export function createApp({ dir, env = process.env, log = console.log }) {
     },
   };
 
+  const notes = new Map(); // page address -> why a sign-in failed, shown once
   const fails = new Map(); // address -> { n, until }
   const cookieOf = req => /(?:^|;\s*)dispatch=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
   const secure = req => (env.TRUST_PROXY === '1' && req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '');
@@ -138,6 +146,12 @@ export function createApp({ dir, env = process.env, log = console.log }) {
     const path = new URL(req.url, 'http://x').pathname;
     const send = (status, data = {}, headers = {}) => { res.writeHead(status, { ...HEADERS, 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(data)); };
     if (path === '/healthz') { db.get('SELECT 1'); return send(200, { ok: true }); }
+    if (path === '/oauth/callback' && req.method === 'GET') {
+      // Arrives from another site, so there is no session cookie; the one-time state proves a signed-in person started it.
+      let page = '/#apps';
+      try { await connect.callback(new URL(req.url, 'http://x').searchParams); } catch (e) { if (!(e instanceof ConnectError)) log(e); notes.set(page = `/#apps-${newId().replace(/\W|_/g, '')}`, e instanceof ConnectError ? e.message : 'Something went wrong. Try again.'); if (notes.size > 50) notes.delete(notes.keys().next().value); }
+      res.writeHead(303, { ...HEADERS, location: page }); return res.end();
+    }
     if (!path.startsWith('/api/')) {
       const f = req.method === 'GET' && Object.hasOwn(FILES, path) && FILES[path];
       if (!f) return send(404, { error: 'Not found.' });
@@ -172,12 +186,13 @@ export function createApp({ dir, env = process.env, log = console.log }) {
     const tries = [[`${name}${id ? `/${id}` : ''}`, undefined], [`${name}/:id${action ? `/${action}` : ''}`, id]];
     for (const [key, arg] of tries) {
       const route = `${req.method} ${key}`;
-      if (Object.hasOwn(routes, route)) return send(200, (await routes[route](arg, ['POST', 'PUT'].includes(req.method) ? await body(req) : {})) ?? {});
+      if (Object.hasOwn(routes, route)) return send(200, (await routes[route](arg, ['POST', 'PUT'].includes(req.method) ? await body(req) : {}, req)) ?? {});
     }
     throw new Bad(404, 'Not found.');
   }
 
   const server = createServer((req, res) => handle(req, res).catch(e => {
+    if (e instanceof ConnectError) e = new Bad(400, e.message);
     if (!(e instanceof Bad) && !(e instanceof URIError)) log(e);
     if (res.headersSent) return res.end();
     res.writeHead(e.status ?? 500, { ...HEADERS, 'content-type': 'application/json' });

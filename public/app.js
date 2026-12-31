@@ -22,7 +22,7 @@ async function api(method, path, body) {
   return data;
 }
 let toastTimer;
-function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 2600); }
+function toast(t, ms = 2600) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), ms); }
 
 /** Small, safe Markdown: everything is escaped first, and only http(s) links become links. */
 function md(src) {
@@ -162,17 +162,22 @@ const pages = {
     },
   },
 
-  keys: {
-    shell: () => '<div class="head"><h1>Keys</h1><button class="main" id="new-key" type="button">Add key</button><p>Encrypted here and added to requests as they leave. Agents never see them.</p></div><div id="list"></div>',
+  apps: {
+    shell: () => '<div class="head"><h1>Apps</h1><p>What your agents can use. Sign-ins are encrypted, and agents never see them.</p></div><div id="list"></div><section><h2>Connect</h2><div id="catalog"></div></section>',
+    async ready(note) { if (note) { const { text } = await api('GET', `notes/${note}`); history.replaceState(null, '', '#apps'); page = 'apps//'; if (text) toast(text, 7000); } },
     update() {
-      const row = (k, sub, acts) => `<li><div class="row wrap"><div><strong>${esc(k.name)}</strong><small>${sub}</small></div><span class="acts">${acts}</span></div></li>`;
+      const row = (k, sub, acts) => `<li><div class="row wrap">${mark(k.mark)}<div><strong>${esc(k.name)}</strong><small>${sub}</small></div><span class="acts">${acts}</span></div></li>`;
       const m = S.keys.find(k => k.kind === 'model'), tail = k => (k.hint ? ` · ends in ${esc(k.hint)}` : '');
-      const services = S.keys.filter(k => k.kind === 'service');
-      put('#list', `<ul class="list">${row({ name: 'Anthropic' }, m ? `Runs every agent${tail(m)}` : S.keyFromEnv ? 'Runs every agent · set on the server' : 'Not connected. Agents cannot run.', `<button type="button" id="model-key">${S.hasKey ? 'Replace' : 'Connect'}</button>`)}
-        ${services.map(k => { const n = S.agents.filter(a => a.keys.includes(k.id)).length; return row(k, `${esc(k.host)}${tail(k)} · ${n ? `used by ${plural(n, 'agent')}` : 'not used by any agent'}`, `<button type="button" data-replace="${k.id}" aria-label="Replace ${esc(k.name)}">Replace</button><button type="button" class="quiet" data-remove="${k.id}" aria-label="Remove ${esc(k.name)}">Remove</button>`); }).join('')}</ul>`);
+      put('#list', `<ul class="list">${row({ name: 'Anthropic', mark: 'An' }, m ? `Runs every agent${tail(m)}` : S.keyFromEnv ? 'Runs every agent · set on the server' : 'Not connected. Agents cannot run.', `<button type="button" id="model-key">${S.hasKey ? 'Replace' : 'Connect'}</button>`)}
+        ${S.keys.filter(k => k.kind === 'service').map(k => {
+          const n = S.agents.filter(a => a.keys.includes(k.id)).length, app = S.catalog.find(c => c.id === k.service);
+          return row({ name: k.name, mark: app?.mark ?? k.name.slice(0, 2) }, k.broken ? '<b>Needs you to sign in again</b>' : `${[esc(k.account || (app ? '' : k.host) + tail(k)), n ? `used by ${plural(n, 'agent')}` : 'no agent uses it yet'].filter(Boolean).join(' · ')}`, `<button type="button" data-replace="${k.id}" aria-label="Reconnect ${esc(k.name)}">Reconnect</button><button type="button" class="quiet" data-remove="${k.id}" aria-label="Remove ${esc(k.name)}">Remove</button>`);
+        }).join('')}</ul>`);
+      put('#catalog', `<div class="tiles">${S.catalog.map(c => `<button type="button" data-connect="${c.id}">${mark(c.mark)}${esc(c.name)}</button>`).join('')}<button type="button" id="new-key">${mark('+')}Another service</button></div>`);
     },
   },
 };
+const mark = t => `<span class="mark" aria-hidden="true">${esc(t)}</span>`;
 
 function askCard(a, link) {
   const p = a.payload, b = (label, act, cls = '') => `<button type="button" class="${cls}" data-ask="${a.id}" data-act="${act}">${label}</button>`;
@@ -206,16 +211,32 @@ function agentDialog(a) {
     <div class="field"><label for="a-text">Instructions</label><textarea id="a-text" rows="5" maxlength="20000" placeholder="How it should work every time. Optional.">${esc(a?.instructions)}</textarea></div>
     <div class="field"><label id="a-mode-label">Quality and cost</label><div><fieldset class="seg" id="a-mode" aria-labelledby="a-mode-label">${Object.entries(S.modes).map(([k, m]) => `<label><input type="radio" name="a-mode" value="${k}" ${k === mode ? 'checked' : ''}>${m.label}</label>`).join('')}</fieldset></div></div>
     ${field('a-budget', 'Most it may spend per run (USD)', 'Leave empty to use the usual amount for the choice above.', `type="number" min="0.05" max="1000" step="0.01" inputmode="decimal" placeholder="${S.modes[mode].budget.toFixed(2)}"`, a?.budget)}
-    <fieldset class="checks"><legend>Can use</legend><label class="check"><input type="checkbox" id="a-web" ${a?.web ?? true ? 'checked' : ''}>The web</label>${services.map(k => `<label class="check"><input type="checkbox" name="a-key" value="${k.id}" ${a?.keys.includes(k.id) ? 'checked' : ''}>${esc(k.name)}</label>`).join('')}<span class="hint">It can read freely. Any change in a service waits for your approval.</span></fieldset>`,
+    <fieldset class="checks"><legend>Can use</legend><label class="check"><input type="checkbox" id="a-web" ${a?.web ?? true ? 'checked' : ''}>The web</label>${services.map(k => `<label class="check"><input type="checkbox" name="a-key" value="${k.id}" ${a?.keys.includes(k.id) ? 'checked' : ''}>${esc(k.name)}</label>`).join('')}<span class="hint">It can read freely. Sending or changing anything waits for your approval.</span></fieldset>`,
   'Save', async () => {
     const body = { name: val('a-name'), instructions: val('a-text'), mode: $('#a-mode :checked').value, budget: val('a-budget') ? Number(val('a-budget')) : null, web: $('#a-web').checked, keys: [...dialog.querySelectorAll('[name=a-key]:checked')].map(i => i.value) };
     await (a ? api('PUT', `agents/${a.id}`, body) : api('POST', 'agents', body)); toast('Saved');
   }, a && S.agents.length > 1 ? `<button type="button" class="quiet left" data-delete-agent="${a.id}">Delete</button>` : '');
   $('#a-mode').addEventListener('change', e => { $('#a-budget').placeholder = S.modes[e.target.value].budget.toFixed(2); });
 }
-const keyDialog = () => open('Add key', 'Lets agents you choose use a service through its API.', `${field('k-name', 'Service', '', 'required maxlength="40" autocomplete="off" placeholder="GitHub"')}${field('k-host', 'API address', '', 'required autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="api.github.com"')}${field('k-secret', 'Key', '', secretAttrs)}
+function connectDialog(app, replace) {
+  const back = `${location.origin}/oauth/callback`, fake = S.demo ? 'readonly' : '';
+  const fields = app.fields.map(f => f.options
+    ? `<div class="field"><label for="c-${f.id}">${esc(f.label)}</label><select id="c-${f.id}">${Object.entries(f.options).map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}</select></div>`
+    : field(`c-${f.id}`, esc(f.label), '', `${f.secret ? secretAttrs : 'autocomplete="off" spellcheck="false" autocapitalize="none" required'} placeholder="${esc(f.placeholder ?? '')}" ${fake}`, S.demo ? f.value ?? 'demo' : f.value)).join('');
+  const send = () => api('POST', `connect/${app.id}`, { replace, fields: Object.fromEntries(app.fields.map(f => [f.id, val(`c-${f.id}`)])) });
+  const done = () => toast(replace ? 'Reconnected' : `Connected. Turn it on for an agent under Agents.`, 4000);
+  open(`${replace ? 'Reconnect' : 'Connect'} ${esc(app.name)}`, esc(app.about), `<ol class="how">${app.steps.map((t, i) => `<li>${esc(t)}${i ? '' : ` <a href="${app.link}" target="_blank" rel="noopener noreferrer">Open</a>`}</li>`).join('')}</ol>
+    ${app.oauth ? `<div class="field"><span class="label">Return address</span><div class="copyline"><code>${esc(back)}</code><button type="button" data-copy="${esc(back)}">Copy</button></div>${app.https && location.protocol !== 'https:' ? '<span class="hint">This app needs Dispatch to be on an https address.</span>' : ''}</div>` : ''}${fields}`,
+  app.oauth || app.plaid ? 'Continue' : 'Connect', async () => {
+    const r = await send();
+    if (r.redirect) { location.assign(r.redirect); return new Promise(() => {}); }
+    if (!r.open) return done();
+    setTimeout(() => open('Sign in to your bank', 'It opens in a new tab, on Plaid’s site. Come back here when you are done.', `<a class="btn" href="${esc(r.open)}" target="_blank" rel="noopener noreferrer">Open bank sign-in</a>`, 'I have finished', async () => { await api('POST', 'connect/bank/finish', { pending: r.pending }); done(); }));
+  });
+}
+const keyDialog = () => open('Another service', 'Any service with an API that takes a key.', `${field('k-name', 'Service', '', 'required maxlength="40" autocomplete="off" placeholder="Linear"')}${field('k-host', 'API address', '', 'required autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="api.linear.app"')}${field('k-secret', 'Key', '', secretAttrs)}
   <details><summary class="sum">How the key is sent</summary><div class="form">${field('k-header', 'Header', '', 'autocomplete="off"', 'Authorization')}${field('k-prefix', 'Text before the key', 'Most services use “Bearer”. Clear it if yours does not.', 'autocomplete="off"', 'Bearer')}</div></details>`,
-  'Add', async () => { const p = val('k-prefix').trim(); await api('POST', 'keys', { name: val('k-name'), host: val('k-host'), secret: val('k-secret'), header: val('k-header'), prefix: p && `${p} ` }); toast('Added. Turn it on for an agent to use it.'); });
+  'Connect', async () => { const p = val('k-prefix').trim(); await api('POST', 'keys', { name: val('k-name'), host: val('k-host'), secret: val('k-secret'), header: val('k-header'), prefix: p && `${p} ` }); toast('Connected. Turn it on for an agent under Agents.', 4000); });
 
 // ---- one click handler for the whole app ----
 document.addEventListener('click', async e => {
@@ -245,7 +266,9 @@ document.addEventListener('click', async e => {
     if (d.deleteAgent) { const a = S.agents.find(x => x.id === d.deleteAgent); return confirm(`Delete ${esc(a.name)}?`, 'Its past runs are kept.', 'Delete', () => api('DELETE', `agents/${a.id}`)); }
     if (b.id === 'new-key') return keyDialog();
     if (b.id === 'model-key') return open('Anthropic key', 'From platform.claude.com, under API keys. It is checked before it is saved.', field('m-secret', 'API key', '', `${secretAttrs} placeholder="sk-ant-…"`), 'Save', async () => { await api('POST', 'keys/model', { secret: val('m-secret') }); toast('Connected'); });
-    if (d.replace) { const k = S.keys.find(x => x.id === d.replace); return open(`Replace ${esc(k.name)} key`, 'Agents switch to it on their next request.', field('r-secret', 'New key', '', secretAttrs), 'Replace', async () => { await api('PUT', `keys/${k.id}`, { secret: val('r-secret') }); toast('Replaced'); }); }
+    if (d.connect) return connectDialog(S.catalog.find(c => c.id === d.connect));
+    if (d.copy) { await navigator.clipboard.writeText(d.copy).catch(() => { throw new Error('Copy was blocked by the browser'); }); return toast('Copied'); }
+    if (d.replace) { const k = S.keys.find(x => x.id === d.replace); if (k.service) return connectDialog(S.catalog.find(c => c.id === k.service), k.id); return open(`Replace ${esc(k.name)} key`, 'Agents switch to it on their next request.', field('r-secret', 'New key', '', secretAttrs), 'Replace', async () => { await api('PUT', `keys/${k.id}`, { secret: val('r-secret') }); toast('Replaced'); }); }
     if (d.remove) { const k = S.keys.find(x => x.id === d.remove); return confirm(`Remove ${esc(k.name)}?`, 'Agents lose access to it at once.', 'Remove', () => api('DELETE', `keys/${k.id}`)); }
   } catch (x) { toast(x.message); }
 });
@@ -254,7 +277,7 @@ dialog.addEventListener('click', e => { if (e.target === dialog) dialog.close();
 // ---- routing and live updates ----
 async function show() {
   if (!S) return;
-  const [name, id] = location.hash.slice(1).split('/');
+  const [name, id] = location.hash.slice(1).split(/[/-]/, 1).concat(location.hash.replace(/^#\w+[/-]?/, ''));
   const p = pages[name] ? name : 'runs', key = `${p}/${id ?? ''}/${p === 'runs' ? S.hasKey : ''}`;
   for (const a of document.querySelectorAll('nav a')) { if (a.hash === `#${p === 'run' ? 'runs' : p}`) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
   document.title = `${S.asks.length ? `(${S.asks.length}) ` : ''}Dispatch`;
@@ -266,7 +289,7 @@ async function show() {
   }
   if (page !== key) {
     const first = !page; page = key; wasOpen = new Set();
-    main.innerHTML = pages[p].shell(); pages[p].ready?.();
+    main.innerHTML = pages[p].shell(); Promise.resolve(pages[p].ready?.(id)).catch(x => toast(x.message));
     scrollTo(0, 0); if (!first && !main.contains(document.activeElement)) main.focus({ preventScroll: true });
   }
   pages[p].update();
