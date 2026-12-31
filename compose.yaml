@@ -10,8 +10,18 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       TRUST_PROXY: "1"
       TZ: ${TZ:-UTC}
+      BROWSER_URL: ws://browser:3000
     volumes: [data:/data]
     ports: ["127.0.0.1:3000:3000"]
+    networks: [default, browsing]
+
+  # The agents' browser. Its network has no way out except through the app, which refuses private addresses.
+  browser:
+    build: { context: ., dockerfile: Dockerfile.browser }
+    init: true
+    restart: unless-stopped
+    shm_size: 1gb
+    networks: [browsing]
 
   # docker compose --profile https up -d   (needs DOMAIN in .env, pointed at this machine)
   https:
@@ -22,4 +32,5 @@ services:
     ports: ["80:80", "443:443"]
     volumes: [caddy:/data]
 
+networks: { browsing: { internal: true } }
 volumes: { data: {}, caddy: {} }

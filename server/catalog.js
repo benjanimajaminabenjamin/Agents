@@ -129,23 +129,31 @@ export const CATALOG = {
     test: '/sts/?Action=GetCallerIdentity&Version=2011-06-15', account: (r, x) => `${/<Account>(\d+)</.exec(r.text)?.[1] ?? r.GetCallerIdentityResponse?.GetCallerIdentityResult?.Account ?? ''} · ${x.region}`,
     guide: 'AWS, signed for you. The path starts with the service: GET /ec2/?Action=DescribeInstances&Version=2016-11-15 ; GET /s3/ lists buckets ; GET /s3/BUCKET?list-type=2 ; GET /lambda/2015-03-31/functions/ . Query and REST services work; services that need an X-Amz-Target header, such as DynamoDB, do not.',
   },
-  notion: {
-    name: 'Notion', mark: 'No', about: 'Search, read and write pages you share with it.', host: 'api.notion.com',
-    link: 'https://www.notion.so/my-integrations', steps: ['Create an integration and copy its secret.', 'In Notion, share the pages it may use.'],
-    fields: [token('Integration secret', 'ntn_…')], headers: { 'Notion-Version': '2022-06-28' }, test: '/v1/users/me', account: r => r.name,
-    reads: (m, u) => isGet(m) || (m === 'POST' && /^\/v1\/(search|databases\/[\w-]+\/query)$/.test(u.pathname)),
-    guide: 'Notion API. POST /v1/search {"query":""} ; GET /v1/blocks/PAGE_ID/children ; POST /v1/pages',
-  },
-  stripe: {
-    name: 'Stripe', mark: 'St', about: 'Look up payments, customers and invoices.', host: 'api.stripe.com',
-    link: 'https://dashboard.stripe.com/apikeys', steps: ['Create a restricted key with read access to what agents need.'],
-    fields: [token('Restricted key', 'rk_live_…')], form: true, test: '/v1/balance', account: r => (r.livemode === false ? 'Test mode' : 'Live'),
-    guide: 'Stripe API. GET /v1/charges?limit=20 ; GET /v1/customers ; GET /v1/invoices?status=open . Bodies are form-encoded, not JSON.',
+  // One click: these publish their own tools and let any app sign in (Model Context Protocol). Their own
+  // description of each tool says whether it only reads; everything else waits for approval.
+  notion: { name: 'Notion', mark: 'No', about: 'Search, read and write your pages.', mcp: 'https://mcp.notion.com/mcp' },
+  linear: { name: 'Linear', mark: 'Li', about: 'Issues, projects and cycles.', mcp: 'https://mcp.linear.app/mcp' },
+  atlassian: { name: 'Jira and Confluence', mark: 'Ji', about: 'Issues and pages.', mcp: 'https://mcp.atlassian.com/v2/mcp' },
+  stripe: { name: 'Stripe', mark: 'St', about: 'Payments, customers and invoices.', mcp: 'https://mcp.stripe.com' },
+  paypal: { name: 'PayPal', mark: 'Pa', about: 'Invoices, transactions and disputes.', mcp: 'https://mcp.paypal.com/mcp' },
+  square: { name: 'Square', mark: 'Sq', about: 'Sales, customers and catalog.', mcp: 'https://mcp.squareup.com/mcp' },
+  intercom: { name: 'Intercom', mark: 'In', about: 'Customer conversations.', mcp: 'https://mcp.intercom.com/mcp' },
+  canva: { name: 'Canva', mark: 'Ca', about: 'Find and create designs.', mcp: 'https://mcp.canva.com/mcp' },
+  webflow: { name: 'Webflow', mark: 'We', about: 'Sites, pages and content.', mcp: 'https://mcp.webflow.com/mcp' },
+  vercel: { name: 'Vercel', mark: 'Ve', about: 'Projects, deployments and logs.', mcp: 'https://mcp.vercel.com' },
+  sentry: { name: 'Sentry', mark: 'Se', about: 'Errors and performance.', mcp: 'https://mcp.sentry.dev/mcp' },
+  connector: {
+    name: 'Another connector', mark: '+', about: 'Any app with a connector address (MCP). Dispatch cannot vouch for it, so every action it takes waits for your approval.',
+    link: 'https://modelcontextprotocol.io/docs/getting-started/intro', steps: ['Find the connector address in the app’s help pages.'],
+    fields: [{ id: 'url', label: 'Connector address', placeholder: 'https://mcp.example.com/mcp', pattern: '^https://[^\\s]+$' }],
   },
 };
 
 /** What the browser needs to draw the connect dialogs. */
-export const publicCatalog = Object.entries(CATALOG).map(([id, c]) => ({ id, name: c.name, mark: c.mark, about: c.about, link: c.link, steps: c.steps, fields: c.fields, oauth: !!c.oauth, plaid: !!c.plaid, https: !!c.https }));
+export const publicCatalog = Object.entries(CATALOG).map(([id, c]) => ({ id, name: c.name, mark: c.mark, about: c.about, link: c.link, steps: c.steps ?? [], fields: c.fields ?? [], quick: !!c.mcp, oauth: !!c.oauth, plaid: !!c.plaid, https: !!c.https }));
+
+/** The address of a connector, or undefined for an app reached through its plain API. */
+export const connectorOf = (service, x) => CATALOG[service]?.mcp ?? (service === 'connector' ? x.url : undefined);
 
 const value = (v, x) => (typeof v === 'function' ? v(x) : v);
 export const guideOf = (c, x) => value(c.guide, x);

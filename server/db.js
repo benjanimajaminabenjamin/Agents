@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 
 // Each entry upgrades the database by one version. Append; never edit.
-const MIGRATIONS = [`
+export const MIGRATIONS = [`
 CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE keys(id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, host TEXT NOT NULL, header TEXT NOT NULL,
   prefix TEXT NOT NULL, secret TEXT NOT NULL, hint TEXT NOT NULL, created INTEGER NOT NULL, used INTEGER);
@@ -26,7 +26,18 @@ CREATE TABLE events(id INTEGER PRIMARY KEY, run TEXT, task TEXT, ts INTEGER NOT 
 CREATE INDEX events_run ON events(run, id);
 CREATE INDEX events_ts ON events(ts);`,
 `ALTER TABLE keys ADD COLUMN service TEXT;
-ALTER TABLE keys ADD COLUMN extra TEXT NOT NULL DEFAULT '{}';`];
+ALTER TABLE keys ADD COLUMN extra TEXT NOT NULL DEFAULT '{}';`,
+`ALTER TABLE agents ADD COLUMN computer INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agents ADD COLUMN browser INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'goal';
+ALTER TABLE runs ADD COLUMN routine TEXT;
+CREATE TABLE routines(id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, agent TEXT NOT NULL, goal TEXT NOT NULL, mode TEXT NOT NULL,
+  at TEXT NOT NULL, enabled INTEGER NOT NULL, next INTEGER NOT NULL, run TEXT, created INTEGER NOT NULL);
+CREATE TABLE ideas(id TEXT PRIMARY KEY, title TEXT NOT NULL, goal TEXT NOT NULL, why TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE memories(id TEXT PRIMARY KEY, text TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE skills(id TEXT PRIMARY KEY, name TEXT NOT NULL, about TEXT NOT NULL, text TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE files(id TEXT PRIMARY KEY, run TEXT NOT NULL REFERENCES runs ON DELETE CASCADE, name TEXT NOT NULL, type TEXT NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE devices(id TEXT PRIMARY KEY, sub TEXT NOT NULL, created INTEGER NOT NULL);`];
 
 export const newId = () => randomBytes(9).toString('base64url');
 

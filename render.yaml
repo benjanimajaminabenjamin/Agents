@@ -1,0 +1,23 @@
+# Deploys Dispatch on Render: New > Blueprint, pick this repository, choose a password.
+services:
+  - type: web
+    name: dispatch
+    runtime: docker
+    plan: 0.5c-512mb
+    healthCheckPath: /healthz
+    autoDeployTrigger: off
+    disk: { name: data, mountPath: /data, sizeGB: 1 }
+    envVars:
+      - { key: APP_PASSWORD, sync: false } # you are asked for this, 10 characters or more
+      - { key: APP_SECRET, generateValue: true }
+      - { key: TRUST_PROXY, value: "1" }
+      - key: BROWSER_URL
+        fromService: { type: pserv, name: dispatch-browser, property: hostport }
+
+  # Optional: the agents' browser. To save its cost, delete this service and BROWSER_URL above.
+  - type: pserv
+    name: dispatch-browser
+    runtime: docker
+    dockerfilePath: ./Dockerfile.browser
+    plan: 1c-2g
+    autoDeployTrigger: off

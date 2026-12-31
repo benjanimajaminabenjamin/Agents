@@ -101,7 +101,7 @@ dialog h2{font-size:24px;margin-bottom:6px}
 .login{max-width:380px;margin:14vh auto 0}
 #toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:12px;padding:12px 20px;font-weight:550;font-size:15px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:calc(100vw - 32px);z-index:9}#toast.on{opacity:1}
 @media(max-width:600px){
- #top{gap:10px;padding:0 12px 0 16px;height:60px}nav{gap:0}nav a{padding:0 10px}#signout{padding:0 6px;font-size:14px}.brand{font-size:16px}
+ #top{gap:10px;padding:0 12px 0 16px;height:60px}nav{gap:0}nav a{padding:0 10px}.brand{font-size:16px}
  .bar select{max-width:none;flex:1 1 100%}.bar .seg{flex:1}.bar .seg label{flex:1;justify-content:center;padding:0 8px}.bar button{flex:1 1 100%}.bar .hint{flex:1 1 100%;text-align:center;margin:2px 0}
  .row{padding:14px 16px;gap:13px}.row.wrap{flex-wrap:wrap}.row.wrap .acts{flex-basis:100%}.row.wrap .acts button{flex:1}
  .facts .acts{margin:4px 0 0;flex-basis:100%}.facts .acts button{flex:1}.log li{grid-template-columns:62px minmax(0,1fr)}.log span:last-child:not(:nth-child(2)){grid-column:2}
@@ -114,3 +114,7 @@ dialog h2{font-size:24px;margin-bottom:6px}
 .how{margin:0;padding-left:20px;display:grid;gap:6px}.how a{font-weight:600;color:var(--ink)}.label{font-weight:600;color:var(--ink);font-size:15px}
 .copyline{display:flex;gap:8px;align-items:center}.copyline code{flex:1;padding:11px 12px;overflow-x:auto;white-space:nowrap;border-radius:11px}
 @media(max-width:600px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.tiles button{padding:10px;gap:10px;font-size:14px}}
+.pair{display:flex;gap:12px}.pair .field{flex:1}label.row.check{font-weight:450}input[type=time]{appearance:none;-webkit-appearance:none;min-width:0;text-align:left}input[type=time]::-webkit-date-and-time-value{text-align:left}
+section>.head{margin-bottom:14px}section>.head p{margin-top:-10px;font-size:15px}
+@media(max-width:600px){nav a{padding:0 9px;font-size:15px}}
+@media(max-width:370px){.brand{display:none}}

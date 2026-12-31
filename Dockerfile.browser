@@ -1,0 +1,7 @@
+# The agents' browser, kept apart from the app: it holds no keys and no data.
+# The version must match playwright-core in package.json.
+FROM mcr.microsoft.com/playwright:v1.66.1-noble
+RUN npm install -g playwright@1.66.1 && npm cache clean --force
+USER pwuser
+EXPOSE 3000
+CMD ["playwright","run-server","--host","0.0.0.0","--port","3000","--allowed-hosts","*","--max-clients","2"]

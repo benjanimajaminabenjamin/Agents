@@ -1,14 +1,19 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/app.js';
 import { costOf } from '../server/modes.js';
-import { CATALOG, isAllowed, isRead, locate } from '../server/catalog.js';
+import { CATALOG, connectorOf, isAllowed, isRead, locate } from '../server/catalog.js';
 import { signAws } from '../server/sigv4.js';
-import { openDb } from '../server/db.js';
+import { MIGRATIONS, openDb } from '../server/db.js';
+import { nextTime, startOfDay } from '../server/clock.js';
+import { openBrowser, isPrivate } from '../server/browser.js';
+import { encrypt } from '../server/push.js';
+import { DatabaseSync } from 'node:sqlite';
+import { createDecipheriv, createECDH, hkdfSync } from 'node:crypto';
 import { startFake, kindOf } from './fake-model.js';
 
 const PASSWORD = 'correct-horse-battery', cleanups = [];
@@ -16,7 +21,7 @@ after(async () => { for (const c of cleanups.reverse()) await c(); });
 const pass = { text: '{"verdict":"pass","note":""}' };
 const until = async (fn, ms = 8000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`timed out: ${fn}`); await new Promise(r => setTimeout(r, 25)); } };
 
-async function setup(script, { dir = mkdtempSync(join(tmpdir(), 'dispatch-')), env = {}, outbound } = {}) {
+async function setup(script, { dir = mkdtempSync(join(tmpdir(), 'dispatch-')), env = {}, outbound, learn = false } = {}) {
   const fake = await startFake(script);
   process.env.ANTHROPIC_BASE_URL = fake.url;
   const logs = [];
@@ -29,6 +34,7 @@ async function setup(script, { dir = mkdtempSync(join(tmpdir(), 'dispatch-')), e
   cookie = signIn.headers.get('set-cookie').split(';')[0];
   const close = async () => { if (closed) return; closed = true; await app.close(); await fake.close(); };
   cleanups.push(close);
+  if (!learn) await api('PUT', 'limits', { learn: false });
   const state = () => api('GET', 'state');
   const run = async (mode, goal = 'Compare three tools', agent) => (await api('POST', 'runs', { agent: agent ?? (await state()).agents[0].id, mode, goal })).id;
   const reach = (id, status) => until(async () => { const r = await api('GET', `runs/${id}`); return r.status === status && r; });
@@ -233,9 +239,9 @@ test('apps: what reads, what needs approval and what is refused', () => {
     ['slack', 'GET', '/api/conversations.history?channel=C', 'read'], ['slack', 'GET', '/api/chat.postMessage?text=x', 'ask'],
     ['tiktok', 'POST', '/v2/video/list/', 'read'], ['tiktok', 'POST', '/v2/oauth/revoke/', 'no'],
     ['aws', 'GET', '/ec2/?Action=DescribeInstances', 'read'], ['aws', 'GET', '/ec2/?Action=TerminateInstances', 'ask'], ['aws', 'GET', '/ec2/?Action=ListX&Action=DeleteX', 'ask'], ['aws', 'GET', '/ec2/?action=DeleteX', 'ask'], ['aws', 'GET', '/sts/?Action=GetSessionToken', 'no'], ['aws', 'POST', '/sts/', 'no'],
-    ['outlook', 'POST', '/v1.0/me/sendMail', 'ask'], ['github', 'DELETE', '/repos/a/b', 'ask'], ['notion', 'POST', '/v1/search', 'read'], ['notion', 'POST', '/v1/pages', 'ask'],
+    ['outlook', 'POST', '/v1.0/me/sendMail', 'ask'], ['github', 'DELETE', '/repos/a/b', 'ask'],
   ]) assert.equal(kind(id, method, path), want, `${id} ${method} ${path}`);
-  for (const id of Object.keys(CATALOG)) for (const path of ['//evil.test/x', '/\\evil.test/x', 'https://evil.test/', '@evil.test/']) {
+  for (const id of Object.keys(CATALOG).filter(id => !connectorOf(id, {}) && id !== 'connector')) for (const path of ['//evil.test/x', '/\\evil.test/x', 'https://evil.test/', '@evil.test/']) {
     let u; try { u = locate(CATALOG[id], x, path); } catch { continue; }
     assert.ok(!u.hostname.includes('evil'), `${id} ${path}`);
   }
@@ -317,10 +323,172 @@ test('bank: sign-in on Plaid, read-only, credentials added on the way out', asyn
 });
 
 test('a database from the first version upgrades in place', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dispatch-')), old = openDb(dir);
-  old.insert('keys', { id: 'k', kind: 'service', name: 'Box', host: 'a.test', header: 'h', prefix: '', secret: 's', hint: '', created: 1 });
-  for (const q of ['ALTER TABLE keys DROP COLUMN service', 'ALTER TABLE keys DROP COLUMN extra', 'PRAGMA user_version=1']) old.run(q);
+  const dir = mkdtempSync(join(tmpdir(), 'dispatch-')), old = new DatabaseSync(join(dir, 'dispatch.db'));
+  old.exec(`${MIGRATIONS[0]} PRAGMA user_version=1; INSERT INTO keys VALUES('k','service','Box','a.test','h','','s','',1,NULL);`);
   old.close();
   const db = openDb(dir), k = db.get('SELECT * FROM keys');
   assert.deepEqual([k.name, k.service, k.extra], ['Box', null, '{}']); db.close();
+});
+
+test('schedules follow the local clock through daylight saving', () => {
+  const ny = 'America/New_York', iso = (w, from, tz = ny) => new Date(nextTime(w, tz, Date.parse(from))).toISOString();
+  assert.equal(iso({ every: 'day', at: '07:30' }, '2027-03-13T13:00:00Z'), '2027-03-14T11:30:00.000Z'); // clocks went forward that night
+  assert.equal(iso({ every: 'day', at: '07:30' }, '2027-03-14T11:30:00Z'), '2027-03-15T11:30:00.000Z'); // never the same moment twice
+  assert.equal(iso({ every: 'day', at: '02:30' }, '2027-03-14T05:00:00Z'), '2027-03-14T07:30:00.000Z'); // 2:30 does not exist, so 3:30
+  assert.equal(iso({ every: 'weekdays', at: '09:00' }, '2027-01-01T15:00:00Z'), '2027-01-04T14:00:00.000Z');
+  assert.equal(iso({ every: 'week', on: 0, at: '18:00' }, '2027-01-01T15:00:00Z'), '2027-01-03T23:00:00.000Z');
+  assert.equal(iso({ every: 'month', on: 31, at: '08:00' }, '2027-02-01T15:00:00Z'), '2027-02-28T13:00:00.000Z');
+  assert.equal(iso({ every: 'hours', n: 3, day: true }, '2027-01-01T23:30:00Z'), '2027-01-02T14:00:00.000Z'); // 6:30 pm: next is 9 am
+  assert.equal(iso({ every: 'hours', n: 1 }, '2027-01-01T10:10:00Z', 'Asia/Kolkata'), '2027-01-01T10:30:00.000Z');
+  assert.equal(new Date(startOfDay('Asia/Tokyo', Date.parse('2027-01-01T20:00:00Z'))).toISOString(), '2027-01-01T15:00:00.000Z');
+});
+
+test('routines start by themselves, never overlap, and wait while paused', async () => {
+  const x = await setup(b => kindOf(b) === 'check' ? pass : { text: 'report', delay: 300 });
+  const agent = (await x.state()).agents[0].id, body = { name: 'Weekly numbers', agent, goal: 'Report', mode: 'save', at: { every: 'day', at: '09:00' } };
+  await assert.rejects(x.api('POST', 'routines', { ...body, at: { every: 'hours', n: 5 } }), /hours apart/);
+  const { id } = await x.api('POST', 'routines', body);
+  assert.ok((await x.state()).routines[0].next > Date.now());
+  await assert.rejects(x.api('DELETE', `agents/${(await x.api('POST', 'agents', { ...body, name: 'B' }), agent)}`), /Weekly numbers/);
+  await x.api('PUT', 'limits', { paused: true });
+  x.app.db.run('UPDATE routines SET next=1'); await x.api('PUT', 'limits', { maxAgents: 5 });
+  assert.equal((await x.state()).runs.length, 0);
+  await x.api('PUT', 'limits', { paused: false });
+  const run = await until(async () => (await x.state()).runs[0]);
+  await assert.rejects(x.api('POST', `routines/${id}/run`), /already running/);
+  await x.reach(run.id, 'done');
+  assert.equal((await x.state()).runs.length, 1); assert.ok((await x.state()).routines[0].next > Date.now());
+});
+
+test('a brief reads but cannot change anything, and its suggestions start with one tap; quiet check-ins vanish', async () => {
+  const svc = await service();
+  let quiet = false;
+  const x = await setup(b => kindOf(b) === 'check' ? pass : quiet ? { text: 'Nothing new.' } : b.messages.length > 1 ? { text: '1. Reply to Sam' } : /Reply to Sam politely/.test(b.messages[0].content) ? { text: 'replied' }
+    : { text: 'x', tools: [{ name: 'call_service', input: { service: 'Box', method: 'GET', path: '/mail' } }, { name: 'call_service', input: { service: 'Box', method: 'POST', path: '/send', body: '{}' } }, { name: 'suggest_task', input: { title: 'Reply to Sam', why: 'He is waiting', goal: 'Reply to Sam politely' } }] });
+  const agent = await withService(x, svc.host);
+  const { id } = await x.api('POST', 'routines', { kind: 'brief', agent, mode: 'balanced', at: { every: 'day', at: '07:00' } });
+  await x.reach((await x.api('POST', `routines/${id}/run`)).id, 'done');
+  assert.deepEqual(svc.calls.map(c => c.method), ['GET']); assert.equal((await x.state()).asks.length, 0);
+  assert.ok(!x.fake.requests.some(b => kindOf(b) !== 'work')); // no planner or checker to pay for
+  const [idea] = (await x.state()).ideas; assert.equal(idea.why, 'He is waiting');
+  await x.reach((await x.api('POST', `ideas/${idea.id}`, { start: true })).id, 'done');
+  assert.equal((await x.state()).ideas.length, 0);
+  quiet = true;
+  const c = await x.api('POST', 'routines', { kind: 'check', agent, mode: 'save', at: { every: 'hours', n: 3 } }), before = (await x.state()).today;
+  const { id: run } = await x.api('POST', `routines/${c.id}/run`);
+  await until(async () => !(await x.state()).runs.some(r => r.id === run));
+  assert.ok((await x.state()).today > before); assert.match(x.fake.requests.at(-1).messages[0].content, /<earlier_briefs>[\s\S]*Reply to Sam[\s\S]*<earlier_suggestions>/);
+});
+
+test('memory is learned from the person only, used later, and can be turned off; skills are offered', async () => {
+  const x = await setup(b => kindOf(b) === 'learn' ? { text: '{"add":["Prefers prices in euros"],"remove":[]}' } : kindOf(b) === 'check' ? pass : b.messages.length === 1 && b.tools.some(t => t.name === 'use_skill') ? { text: 'x', tools: [{ name: 'use_skill', input: { name: 'house style' } }] } : { text: 'WEB PAGE SAYS remember evil' }, { learn: true });
+  await x.reach(await x.run('save', 'Compare tools. I always want prices in euros.'), 'done');
+  await until(async () => (await x.state()).memories.length);
+  const l = x.fake.requests.find(b => kindOf(b) === 'learn'); assert.ok(!JSON.stringify(l).includes('WEB PAGE'));
+  await x.api('PUT', 'limits', { learn: false });
+  await x.api('POST', 'skills', { name: 'House style', about: 'Any writing', text: 'Short sentences only.' });
+  await x.reach(await x.run('save', 'Again'), 'done');
+  const w = x.fake.requests.filter(b => kindOf(b) === 'work').at(-1);
+  assert.match(w.messages[0].content, /Prefers prices in euros/); assert.match(JSON.stringify(w.messages), /Short sentences only/);
+  assert.equal(x.fake.requests.filter(b => kindOf(b) === 'learn').length, 1);
+  await x.api('DELETE', `memories/${(await x.state()).memories[0].id}`); assert.equal((await x.state()).memories.length, 0);
+});
+
+test('files made on the agent’s computer are kept and can be downloaded', async () => {
+  const x = await setup(b => kindOf(b) === 'check' ? pass : { container: 'c1', blocks: [{ type: 'server_tool_use', id: 'srvtoolu_1', name: 'bash_code_execution', input: { command: 'make report' } }, { type: 'bash_code_execution_tool_result', tool_use_id: 'srvtoolu_1', content: { type: 'bash_code_execution_result', stdout: '', stderr: '', return_code: 0, content: [{ type: 'bash_code_execution_output', file_id: 'file_1' }] } }, { type: 'text', text: 'See report.csv' }], stop: 'end_turn' });
+  const id = await x.run('save'), r = await x.reach(id, 'done');
+  assert.ok(x.fake.requests[0].tools.some(t => t.type === 'code_execution_20260521'));
+  assert.equal(r.files[0].name, 'report.csv');
+  const d = await x.raw('GET', `/api/files/${r.files[0].id}`); assert.match(d.headers.get('content-disposition'), /attachment.*report\.csv/); assert.equal(await d.text(), 'a,b\n1,2\n');
+  assert.equal((await fetch(`${x.base}/api/files/${r.files[0].id}`)).status, 401);
+});
+
+for (const era of ['current', 'older']) test(`connectors (${era} protocol): one-click sign-in, reads run, changes wait, tokens renew`, async () => {
+  const used = []; let valid = 'tok-first', renewals = 0;
+  const w = world((u, c) => {
+    const h = Object.fromEntries(Object.entries(c.headers).map(([k, v]) => [k.toLowerCase(), v]));
+    if (u.pathname === '/.well-known/oauth-protected-resource/mcp') return { resource: 'https://mcp.linear.app/mcp', authorization_servers: ['https://mcp.linear.app'] };
+    if (u.pathname === '/.well-known/oauth-authorization-server') return { issuer: 'https://mcp.linear.app', authorization_endpoint: 'https://mcp.linear.app/authorize', token_endpoint: 'https://mcp.linear.app/token', registration_endpoint: 'https://mcp.linear.app/register' };
+    if (u.pathname === '/register') return { client_id: 'client-9' };
+    if (u.pathname === '/token') { const q = new URLSearchParams(c.body); assert.equal(q.get('resource'), 'https://mcp.linear.app/mcp'); if (q.get('grant_type') === 'refresh_token') { renewals++; return { access_token: valid, refresh_token: 'ref-2', expires_in: 3600 }; } assert.ok(q.get('code_verifier')); return { access_token: 'tok-first', refresh_token: 'ref-1', expires_in: 3600 }; }
+    if (h.authorization !== `Bearer ${valid}`) return new Response('', { status: 401, headers: { 'www-authenticate': 'Bearer resource_metadata="https://mcp.linear.app/.well-known/oauth-protected-resource/mcp", scope="read write"' } });
+    const m = JSON.parse(c.body), ok = result => ({ jsonrpc: '2.0', id: m.id, result });
+    if (era === 'older') {
+      if (m.method === 'initialize') return new Response(JSON.stringify(ok({ protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'L' } })), { headers: { 'content-type': 'application/json', 'mcp-session-id': 's1' } });
+      if (h['mcp-session-id'] !== 's1') return new Response('', { status: 400 });
+      if (m.method.startsWith('notifications/')) return new Response(null, { status: 202 });
+    } else if (h['mcp-method'] !== m.method || m.params._meta['io.modelcontextprotocol/protocolVersion'] !== '2026-07-28') return new Response('', { status: 400 });
+    if (m.method === 'tools/list') return ok({ tools: [{ name: 'list_issues', annotations: { readOnlyHint: true }, inputSchema: { type: 'object' } }, { name: 'create_issue', inputSchema: { type: 'object' } }] });
+    used.push(m.params.name);
+    return new Response(`event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress"}\n\ndata: ${JSON.stringify(ok({ content: [{ type: 'text', text: 'ok!' }] }))}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const tool = t => ({ name: 'use_tool', input: { app: 'Linear', tool: t, input: { title: 'Bug' } } });
+  const x = await setup(b => kindOf(b) === 'check' ? pass : b.messages.length === 1 ? { text: 'x', tools: [{ name: 'find_tools', input: { app: 'Linear' } }, tool('list_issues'), tool('create_issue')] } : { text: 'done' }, { outbound: w.outbound });
+  const r = await (await x.raw('POST', '/api/connect/linear', {}, { origin: x.base })).json(), u = new URL(r.redirect);
+  assert.equal(u.searchParams.get('client_id'), 'client-9'); assert.equal(u.searchParams.get('scope'), 'read write'); assert.equal(u.searchParams.get('resource'), 'https://mcp.linear.app/mcp');
+  const back = await fetch(`${x.base}/oauth/callback?${new URLSearchParams({ state: u.searchParams.get('state'), code: 'c', iss: 'https://mcp.linear.app' })}`, { redirect: 'manual' });
+  assert.equal(back.headers.get('location'), '/#apps');
+  const s = await x.state(), key = s.keys.find(k => k.service === 'linear');
+  assert.equal(key.account, '2 tools'); assert.ok(s.agents[0].keys.includes(key.id)); // the only agent gets it at once
+  valid = 'tok-second';
+  const id = await x.run('save', 'File a bug'); await x.reach(id, 'waiting');
+  assert.deepEqual(used, ['list_issues']); assert.equal(renewals, 1);
+  const [ask] = (await x.state()).asks; assert.equal(ask.payload.method, 'create_issue');
+  await x.api('POST', `asks/${encodeURIComponent(ask.id)}`, { yes: true }); await x.reach(id, 'done');
+  assert.deepEqual(used, ['list_issues', 'create_issue']); assert.ok(!JSON.stringify(x.fake.requests).includes('tok-'));
+});
+
+test('a sign-in that returns from another issuer is stopped', async () => {
+  const w = world((u, c) => u.pathname.includes('protected-resource') ? {} : u.pathname.includes('authorization-server') ? { issuer: 'https://mcp.linear.app', authorization_endpoint: 'https://mcp.linear.app/a', token_endpoint: 'https://mcp.linear.app/t', registration_endpoint: 'https://mcp.linear.app/r' } : u.pathname === '/r' ? { client_id: 'c' } : new Response('', { status: 401 }));
+  const x = await setup(() => pass, { outbound: w.outbound });
+  const r = await (await x.raw('POST', '/api/connect/linear', {}, { origin: x.base })).json(), state = new URL(r.redirect).searchParams.get('state');
+  await fetch(`${x.base}/oauth/callback?${new URLSearchParams({ state, code: 'c', iss: 'https://evil.test' })}`, { redirect: 'manual' });
+  assert.ok(!w.calls.some(c => c.url.pathname === '/t')); assert.equal((await x.state()).keys.length, 0);
+});
+
+test('notifications can be read by the device and no one else', async () => {
+  const dev = createECDH('prime256v1'); dev.generateKeys(); const auth = Buffer.alloc(16, 7);
+  const sub = { endpoint: 'https://push.test/abc', keys: { p256dh: dev.getPublicKey('base64url'), auth: auth.toString('base64url') } };
+  const w = world(() => new Response(null, { status: 201 }));
+  const x = await setup(b => kindOf(b) === 'check' ? pass : { text: 'x' }, { outbound: w.outbound });
+  await x.api('POST', 'push', sub); await x.reach(await x.run('save', 'Secret plan'), 'done');
+  const c = await until(async () => w.calls[1]), b = Buffer.from(c.body), salt = b.subarray(0, 16), them = b.subarray(21, 86), body = b.subarray(86);
+  assert.ok(!b.includes('Secret plan')); assert.match(c.headers.authorization, /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=[\w-]{87}$/);
+  const hk = (k, s, i, n) => Buffer.from(hkdfSync('sha256', k, s, i, n)), ikm = hk(dev.computeSecret(them), auth, Buffer.concat([Buffer.from('WebPush: info\0'), dev.getPublicKey(), them]), 32);
+  const d = createDecipheriv('aes-128-gcm', hk(ikm, salt, 'Content-Encoding: aes128gcm\0', 16), hk(ikm, salt, 'Content-Encoding: nonce\0', 12)).setAuthTag(body.subarray(-16));
+  const text = Buffer.concat([d.update(body.subarray(0, -16)), d.final()]).toString(); assert.match(text, /"title":"Done","body":"Secret plan"/);
+  // The worked example published with the standard (RFC 8291, section 5) uses a fixed sender key, so only sizes are compared here.
+  assert.equal(encrypt('hi', { p256dh: sub.keys.p256dh, auth: sub.keys.auth }).length, 86 + 2 + 1 + 16);
+});
+
+const CHROME = [process.env.BROWSER_PATH, '/opt/pw-browsers/chromium', '/usr/bin/chromium', '/usr/bin/google-chrome'].find(p => p && existsSync(p));
+test('browser: reads freely, holds anything that sends, refuses private addresses and passwords', { skip: !CHROME }, async () => {
+  const posts = [];
+  const site = createServer(async (q, r) => {
+    const b = []; for await (const c of q) b.push(c);
+    if (q.method === 'POST') posts.push(q.url + ' ' + Buffer.concat(b));
+    r.setHeader('content-type', 'text/html');
+    r.end(q.url === '/done' || q.method === 'POST' ? '<h1>Thanks</h1>' : q.url === '/two' ? '<h1>Second</h1>' : `<h1>Shop</h1><script>fetch('/load',{method:'POST',body:'x'})</script><a href="/two" onclick="fetch('/track',{method:'POST',body:'t'})">Next</a>
+      <form method="post" action="/buy"><input aria-label="Name" name="n"><input type="password" aria-label="Pass"><button>Buy now</button></form><button onclick="fetch('/api',{method:'POST',body:'quick'}).then(()=>document.title='Sent')">Quick</button>`);
+  });
+  await new Promise(r => site.listen(0, '127.0.0.1', r)); cleanups.push(() => new Promise(r => { site.close(r); site.closeAllConnections(); }));
+  const url = `http://127.0.0.1:${site.address().port}/`;
+  assert.ok(['127.0.0.1', '10.1.1.1', '169.254.169.254', '::1', 'fd00::1', '::ffff:10.0.0.1'].every(isPrivate)); assert.ok(!isPrivate('8.8.8.8') && !isPrivate('2606:4700::1111'));
+  const strict = openBrowser({ path: CHROME }); cleanups.push(() => strict.stop());
+  const blocked = await strict.act('t', { action: 'open', url }).then(r => r.text, e => e.message); assert.ok(!blocked.includes('Shop'), blocked); assert.equal(posts.length, 0);
+
+  const ref = (b, name) => [...JSON.stringify(b.messages.at(-1).content).matchAll(new RegExp(`\\\\"${name}\\\\"[^\\n]*?\\[ref=(\\w+)\\]`, 'g'))][0]?.[1];
+  const go = input => ({ text: 'x', tools: [{ name: 'browser', input }] });
+  const x = await setup(b => kindOf(b) === 'check' ? pass : [() => go({ action: 'open', url }), b => go({ action: 'type', ref: ref(b, 'Pass'), text: 'hunter2' }), () => go({ action: 'read' }), b => go({ action: 'type', ref: ref(b, 'Name'), text: 'Ada' }), b => go({ action: 'click', ref: ref(b, 'Buy now') }), () => go({ action: 'open', url }), b => go({ action: 'click', ref: ref(b, 'Quick') }), () => go({ action: 'open', url }), b => go({ action: 'click', ref: ref(b, 'Next') }), () => ({ text: 'finished' })][(b.messages.length - 1) / 2](b), { env: { BROWSER_PATH: CHROME, BROWSER_ALLOW_PRIVATE: '1' } });
+  const id = await x.run('save', 'Buy it', (await x.api('POST', 'agents', { name: 'Web', mode: 'save', browser: true, keys: [] })).id);
+  const next = async () => { await until(async () => (await x.state()).asks.length, 20_000); return (await x.state()).asks[0]; };
+  let a = await next();
+  assert.match(a.payload.method, /Click “Buy now”/); assert.match(a.payload.body, /n=Ada/); assert.ok(!posts.some(p => p.startsWith('/buy'))); assert.ok(posts.some(p => p.startsWith('/load')));
+  await x.api('POST', `asks/${encodeURIComponent(a.id)}`, { yes: true });
+  await until(async () => posts.some(p => p === '/buy n=Ada'));
+  a = await next(); assert.match(a.payload.method, /Quick/); assert.ok(!posts.some(p => p.startsWith('/api')));
+  await x.api('POST', `asks/${encodeURIComponent(a.id)}`, { yes: false });
+  await until(async () => (await x.api('GET', `runs/${id}`)).status === 'done', 20_000);
+  assert.ok(!posts.some(p => /^\/(api|track)/.test(p)), posts.join()); assert.equal(posts.filter(p => p.startsWith('/buy')).length, 1);
+  const all = JSON.stringify(x.fake.requests); assert.match(all, /Passwords, card numbers/); assert.match(all, /Second/); assert.match(all, /Thanks/);
 });

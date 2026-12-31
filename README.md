@@ -3,7 +3,8 @@
 Run, watch and manage autonomous agents. Describe the result you want, press Run, and step in only when an agent needs you.
 
 - **Runs**: start work, see what is happening, answer anything that needs you.
-- **Agents**: saved instructions, a cost level and what each agent can reach.
+- **Routines**: work that starts by itself, including a morning brief and check-ins across your apps.
+- **Agents**: saved instructions, a cost level and what each agent can reach. Your skills and what Dispatch remembers about you are here too.
 - **Apps**: what agents can use. Sign-ins are encrypted, and agents never see them.
 
 ## Try it
@@ -21,29 +22,34 @@ Open http://localhost:3000 and paste an Anthropic API key. If you leave out `APP
 
 ## Connect apps
 
-Open **Apps**, pick one and follow its steps. Turn it on for an agent under **Agents**. Every app needs credentials you create in that service.
+Open **Apps**, pick one and follow its steps. Turn it on for an agent under **Agents**. One-click apps need nothing else; the others need credentials you create in that service.
 
 | App | How it connects | Good to know |
 |---|---|---|
 | Outlook, Google, TikTok | Sign in on their page, using an app you register with them | TikTok is read-only here and needs Dispatch on https |
 | Bank and credit cards | Sign in to your bank on Plaid's page | Read-only: balances, transactions, payments due. No card numbers, payments or transfers |
-| GitHub, Slack, Notion, Stripe | Paste a token | |
+| Notion, Linear, Jira and Confluence, Stripe, PayPal, Square, Intercom, Canva, Webflow, Vercel, Sentry | One click, then sign in on their page | Their own tools, over MCP |
+| GitHub, Slack | Paste a token | |
 | AWS | Access key | Start with the ReadOnlyAccess policy |
 | Telegram | Bot token | A bot, not your personal account |
 | Instagram | Token from your Meta app | Business and creator accounts only |
 | WhatsApp | WhatsApp Business token | Sends only. Personal accounts and received messages are not available |
 | Signal | A bridge you run (signal-cli-rest-api) | Unofficial: Signal has no API |
+| Another connector | Its MCP address | Every action waits for approval, because Dispatch cannot vouch for it |
 | Another service | Address and key | Any HTTPS API |
 
 ## Deploy it
 
-On any machine with Docker:
+**On Render, without managing a server.** Choose New > Blueprint, pick this repository and enter a password. `render.yaml` sets up the app, its disk, HTTPS and the browser.
 
-    cp .env.example .env      # fill in APP_PASSWORD and APP_SECRET
-    docker compose up -d                      # http://localhost:3000
-    docker compose --profile https up -d      # https://DOMAIN, certificate included
+**On your own server** (2 GB of memory or more) with Docker:
 
-On a container host (Render, Railway, Fly and so on): deploy the `Dockerfile`, attach a persistent disk at `/data`, set `APP_PASSWORD`, `APP_SECRET` and `TRUST_PROXY=1`, and run **one** instance. The health check is `/healthz`.
+    cp .env.example .env      # fill in APP_PASSWORD, APP_SECRET and DOMAIN
+    docker compose --profile https up -d --build      # https://DOMAIN, certificate included
+
+Without `--profile https` it is only on http://localhost:3000. On any other container host, deploy the `Dockerfile`, attach a persistent disk at `/data`, set `APP_PASSWORD`, `APP_SECRET` and `TRUST_PROXY=1`, and run **one** instance. The health check is `/healthz`.
+
+Then open it, connect Anthropic and an app, and turn on the morning brief under Routines. For notifications on an iPad or iPhone, add Dispatch to the Home Screen first and turn them on from there.
 
 Always put HTTPS in front of it when it is reachable from the internet. To back up, stop the app and copy `/data`; you also need `APP_SECRET` to read the saved keys.
 
@@ -53,6 +59,8 @@ Always put HTTPS in front of it when it is reachable from the internet. To back 
 | `APP_SECRET` | created in the data folder | Encrypts saved sign-ins. Set it yourself so it is not stored beside the data. |
 | `ANTHROPIC_API_KEY` | | Used if no key is connected in the app. |
 | `DATA_DIR`, `PORT`, `HOST` | `./data`, `3000`, `0.0.0.0` | |
+| `BROWSER_URL` | set by Compose and Render | The browser container. Without it, agents still search and read the web. |
+| `BROWSER_PATH` | | Or a Chromium on this machine, for local use. |
 | `TRUST_PROXY` | | Set to `1` only behind a proxy that sets `X-Forwarded-*`. |
 
 ## How it works
@@ -69,6 +77,10 @@ Always put HTTPS in front of it when it is reachable from the internet. To back 
 | Gateway | Adds credentials, reserves budget before each call, records cost, holds changes for approval | `server/gateway.js` |
 | Checker | Reviews work, sends it back with a note, moves up a model, and asks you after three tries | `server/engine.js` |
 | Apps | One entry per app: how to connect, sign requests, and tell reading from changing | `server/catalog.js` |
+| Routines | Schedules in your time zone, the brief and check-ins | `server/routines.js`, `server/clock.js` |
+| Connectors | One-click apps and their sign-in | `server/mcp.js` |
+| Browser | Reads freely; holds anything that would send data until you allow it | `server/browser.js` |
+| Notifications | Encrypted for each device | `server/push.js` |
 | Cost levels | The only place models, prices and limits are set | `server/modes.js` |
 
 | | Save | Balanced | Best |
@@ -80,6 +92,10 @@ Always put HTTPS in front of it when it is reachable from the internet. To back 
 
 ### Limits worth knowing
 
+- **The browser is not signed in anywhere**, and agents cannot type passwords or card numbers.
+- **The computer** is Anthropic's code execution sandbox. It has no internet. Agents without web search may be billed for its running time, which budgets do not count.
+- **Briefs and check-ins only look.** They offer tasks, and nothing happens until you press Start.
+- **Memory** is learned from what you write, never from websites, emails or files. Turn it off or edit it under Agents.
 - **One process.** Agents mostly wait on the network, so one instance can run many at once (the setting allows 100), but your Anthropic rate limit usually comes first. Running several instances would need a shared database.
 - **One user.** Everyone with the password has full access.
 - **Budgets are strict but not exact.** The most a call's text could cost is reserved first. Web search fees and pages read inside a call are only known afterwards, so a run can pass its limit slightly.
