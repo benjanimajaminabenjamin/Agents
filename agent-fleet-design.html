@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Agent fleet design</title>
-<meta name="claude:search" content="A one-page system design for managing and scaling autonomous AI agents: one summary paragraph beside a labeled architecture diagram showing the orchestrator, task queue, autoscaler, agent pool, gateway, verifier and human review. White and deep teal, like a printed bulletin. Also known as an agent orchestration or multi-agent architecture diagram.">
+<meta name="claude:search" content="A system design for managing and scaling autonomous AI agents while controlling LLM token cost: a summary paragraph, a labeled architecture diagram, and a settings panel. Pick Economy, Balanced or Performance, or change any setting to make a custom policy, then copy it as JSON. White and deep teal, like a printed bulletin. Also known as an agent orchestration architecture or usage policy configurator.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Libre+Caslon+Text&display=swap">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#0d1416);--ink:light-dark(#14161a,#e8eeee);--mute:light-dark(#4d565c,#a9b7b9);--teal:light-dark(#0b5d63,#6cc5c9);--on:light-dark(#fff,#0d1416);--rule:light-dark(#98a3a7,#566669)}
@@ -16,12 +16,25 @@ figure{margin:0}.scroll{overflow-x:auto}
 svg{display:block;width:100%;min-width:620px;max-width:780px;height:auto;font-family:Inter,system-ui,sans-serif}
 figcaption{color:var(--mute);font-size:14px;margin-top:14px;max-width:66ch}
 @media(min-width:1000px){.cols{grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:64px}svg{margin-left:auto}}
+h2{font:400 clamp(25px,3vw,34px)/1.15 "Libre Caslon Text",Georgia,serif;margin:0 0 12px}
+section{margin-top:clamp(44px,6vw,80px);padding-top:clamp(28px,4vw,48px);border-top:1px solid var(--rule)}
+fieldset{border:0;padding:0;margin:24px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));border:1.5px solid var(--teal)}
+legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.m{display:flex;align-items:center;justify-content:center;min-height:52px;font-weight:600;cursor:pointer;position:relative}
+.m input{position:absolute;opacity:0;inset:0;margin:0;width:100%;height:100%;cursor:pointer}
+.m:has(:checked){background:var(--teal);color:var(--on)}.m:has(:focus-visible),select:focus-visible,input:focus-visible,button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+#f{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:22px 32px;margin-top:24px}
+#f label{display:block;font-weight:600;font-size:16px}#f small{display:block;font-size:14px;line-height:1.45;color:var(--mute);margin-top:6px}
+select,input[type=number]{display:block;width:100%;height:46px;margin-top:6px;padding:0 10px;font:16px Inter,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1.5px solid var(--rule);border-radius:0}
+button{min-height:46px;padding:0 22px;font:600 16px Inter,system-ui,sans-serif;background:var(--teal);color:var(--on);border:0;cursor:pointer;margin-top:28px}
+details{margin-top:18px}summary{cursor:pointer;min-height:44px;padding:10px 0;font-weight:600}pre{overflow-x:auto;font-size:14px;margin:0}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:24px 32px;margin:24px 0 0}dt{font-weight:600}dd{margin:4px 0 0;font-size:16px}
 </style></head><body><main>
-<h1>Scale agents from the queue, control them at the gateway</h1>
+<h1>Scale agents from the queue, control cost at the gateway</h1>
 <div class="cols">
-<p>An orchestrator turns each goal into small tasks with a budget and a deadline, then places them on a durable queue. Interchangeable agents, each in its own sandbox, lease one task at a time and save checkpoints to a shared store, so a crashed agent’s work resumes elsewhere. An autoscaler sizes the pool from queue depth, within a spending cap. Agents never hold raw credentials: every tool and model call goes through a gateway that enforces permissions and rate limits, and holds risky actions for a person. A separate verifier checks each output, returns failures with feedback, and escalates after three attempts. Telemetry traces every step and its cost.</p>
+<p>You choose a usage policy: Economy, Balanced, Performance or your own settings. An orchestrator splits each goal into small tasks, attaches that policy, and places them on a durable queue. Sandboxed, interchangeable agents lease one task at a time and save checkpoints, so a crashed agent’s work resumes elsewhere. An autoscaler sizes the pool from queue depth, up to the policy’s cap. Every model and tool call goes through a gateway, which reuses cached prompts, trims context, picks the model and enforces budgets and permissions; risky actions wait for a person. A verifier checks each output, returns failures with feedback, and escalates after three attempts. Telemetry reports the cost of each verified result, so you can tune the policy.</p>
 <figure><div class="scroll" tabindex="0" role="group" aria-label="Architecture diagram">
-<svg viewBox="0 0 720 690" role="img" aria-label="Goals flow through an orchestrator, a queue, an agent pool and a verifier to a result. An autoscaler sizes the pool from queue depth, and a gateway and human reviewer control risky actions.">
+<svg viewBox="0 0 720 690" role="img" aria-label="Goals flow through an orchestrator, a queue, an agent pool and a verifier to a result. A usage policy sets limits, an autoscaler sizes the pool from queue depth, and a gateway and human reviewer control risky actions.">
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--ink)"/></marker>
 <marker id="t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--teal)"/></marker></defs>
 <g fill="none" stroke="var(--ink)" stroke-width="1.5">
@@ -30,28 +43,71 @@ figcaption{color:var(--mute);font-size:14px;margin-top:14px;max-width:66ch}
 <path d="M420 515V470" marker-end="url(#a)"/>
 <path d="M450 340V315H630V290" marker-end="url(#a)"/>
 <path d="M630 225V145H490" marker-end="url(#a)"/>
-<path d="M490 405H550" marker-end="url(#a)"/>
+<path d="M170 145H230" marker-end="url(#t)" stroke="var(--teal)" stroke-width="3"/><path d="M490 405H550" marker-end="url(#a)"/>
 <path d="M630 438V515" marker-start="url(#a)" marker-end="url(#a)"/>
 <path d="M490 547H550" marker-end="url(#a)"/>
 <path d="M250 470V492H90V515" marker-end="url(#a)"/></g>
 <g fill="none" stroke="var(--teal)" stroke-width="3"><path d="M230 257H90V300" marker-end="url(#t)"/><path d="M90 365V420H230" marker-end="url(#t)"/></g>
 <g fill="var(--bg)" stroke="var(--rule)" stroke-width="1.5">
 <rect x="230" y="10" width="260" height="50"/><rect x="230" y="110" width="260" height="70"/><rect x="230" y="225" width="260" height="65"/><rect x="230" y="515" width="260" height="65"/><rect x="230" y="625" width="260" height="50"/>
-<rect x="550" y="225" width="160" height="65"/><rect x="550" y="372" width="160" height="66"/><rect x="550" y="515" width="160" height="65"/><rect x="10" y="515" width="160" height="65"/></g>
-<g fill="var(--teal)"><rect x="230" y="340" width="260" height="130"/><rect x="10" y="300" width="160" height="65"/></g>
+<rect x="550" y="225" width="160" height="65"/><rect x="550" y="515" width="160" height="65"/><rect x="10" y="515" width="160" height="65"/></g>
+<g fill="var(--teal)"><rect x="230" y="340" width="260" height="130"/><rect x="10" y="300" width="160" height="65"/><rect x="10" y="110" width="160" height="70"/><rect x="550" y="346" width="160" height="92"/></g>
 <g fill="none" stroke="var(--on)" stroke-width="1.5"><rect x="246" y="408" width="50" height="46"/><rect x="305" y="408" width="50" height="46"/><rect x="364" y="408" width="50" height="46"/><rect x="423" y="408" width="50" height="46" stroke-dasharray="4 4"/></g>
 <g text-anchor="middle" font-size="16" font-weight="600" fill="var(--ink)">
 <text x="360" y="41">Goals</text><text x="360" y="141">Orchestrator</text><text x="360" y="253">Durable queue</text><text x="360" y="543">Verifier</text><text x="360" y="656">Result</text>
-<text x="630" y="253">State store</text><text x="630" y="400">Gateway</text><text x="630" y="543">Human review</text><text x="90" y="543">Telemetry</text>
-<g fill="var(--on)"><text x="360" y="368">Agent pool</text><text x="90" y="328">Autoscaler</text></g></g>
+<text x="630" y="253">State store</text><text x="630" y="543">Human review</text><text x="90" y="543">Telemetry</text>
+<g fill="var(--on)"><text x="360" y="368">Agent pool</text><text x="90" y="328">Autoscaler</text><text x="90" y="141">Usage policy</text><text x="630" y="373">Gateway</text></g></g>
 <g text-anchor="middle" font-size="13" fill="var(--mute)">
-<text x="360" y="163">plans tasks, sets budgets</text><text x="360" y="274">by priority and skill</text><text x="360" y="564">tests, policy, evals</text>
-<text x="630" y="274">checkpoints, memory</text><text x="630" y="422">tools and models</text><text x="630" y="564">approve or redirect</text><text x="90" y="564">traces, cost, alerts</text>
-<g fill="var(--on)"><text x="360" y="390">one sandbox per agent</text><text x="90" y="349">capped by budget</text><text x="271" y="435">agent</text><text x="330" y="435">agent</text><text x="389" y="435">agent</text><text x="448" y="435">+ n</text></g></g>
+<text x="360" y="163">plans tasks, attaches policy</text><text x="360" y="274">by priority and skill</text><text x="360" y="564">tests, policy, evals</text>
+<text x="630" y="274">checkpoints, memory</text><text x="630" y="564">approve or redirect</text><text x="90" y="564">traces, cost, alerts</text>
+<g fill="var(--on)"><text x="360" y="390">one sandbox per agent</text><text x="90" y="349">capped by policy</text><text x="90" y="163">the mode you choose</text><text x="630" y="396">cache, trim, route</text><text x="630" y="418">models and tools</text><text x="271" y="435">agent</text><text x="330" y="435">agent</text><text x="389" y="435">agent</text><text x="448" y="435">+ n</text></g></g>
 <g font-size="13" fill="var(--ink)">
 <text x="370" y="90">submit</text><text x="370" y="207">enqueues tasks</text><text x="350" y="320" text-anchor="end">leases a task</text><text x="310" y="498">submits</text><text x="430" y="498">returns failures</text><text x="370" y="607">passes</text>
 <text x="540" y="308" text-anchor="middle">saves progress</text><text x="560" y="137" text-anchor="middle">reads progress</text><text x="520" y="396" text-anchor="middle">calls</text><text x="620" y="466" text-anchor="end">risky actions</text><text x="520" y="539" text-anchor="middle">3 fails</text><text x="165" y="485" text-anchor="middle">emits traces</text></g>
-<g font-size="13" font-weight="600" fill="var(--teal)"><text x="160" y="247" text-anchor="middle">reports depth</text><text x="165" y="410" text-anchor="middle">resizes pool</text></g>
+<g font-size="13" font-weight="600" fill="var(--teal)"><text x="200" y="135" text-anchor="middle">sets</text><text x="160" y="247" text-anchor="middle">reports depth</text><text x="165" y="410" text-anchor="middle">resizes pool</text></g>
 </svg></div>
-<figcaption>The teal loop is what scales: queue depth drives the number of agents. As load grows, partition the queue, state store and gateway so none becomes the bottleneck.</figcaption></figure>
-</div></main></body></html>
+<figcaption>Teal marks where cost is controlled: the policy sets the limits, the autoscaler controls how many agents run, and the gateway controls what each call uses.</figcaption></figure>
+</div>
+<section><h2>Choose how it spends</h2>
+<p id="d" aria-live="polite"></p>
+<fieldset id="modes"><legend>Mode</legend></fieldset>
+<div id="f"></div>
+<button id="copy" type="button">Copy policy as JSON</button>
+<details><summary>View policy</summary><pre id="j"></pre></details>
+<p style="margin-top:18px;font-size:14px;color:var(--mute)">The numbers are starting points, not benchmarks. This panel is a working mock-up of the settings; it isn’t connected to a running system.</p>
+</section>
+<section><h2>Savings that stay on in every mode</h2>
+<dl><div><dt>Cache the stable part of the prompt</dt><dd>Instructions and tool definitions go first and stay unchanged, so repeat calls reuse them at a lower price and start faster.</dd></div>
+<div><dt>Pass summaries, not transcripts</dt><dd>Agents hand over a short result and a link to the full record in the state store.</dd></div>
+<div><dt>Load only the tools a task needs</dt><dd>Unused tool definitions are paid for on every call.</dd></div>
+<div><dt>Skip the model when code will do</dt><dd>Parsing, lookups and format checks run as ordinary code. Verified results are reused for identical tasks.</dd></div></dl></section>
+</main>
+<script>{
+const $=i=>document.getElementById(i);
+const M={economy:['Economy','Lowest token cost. Starts on a small model, moves up only when the verifier rejects the work, and waits for batch pricing when the deadline allows.',['small','low',20000,2000,'when_possible',10,0.5,'rules_first']],
+balanced:['Balanced','The default. Matches the model to each task’s difficulty and keeps context moderate.',['by_difficulty','medium',60000,6000,'flexible_only',50,2,'rules_then_model']],
+performance:['Performance','Best quality and shortest wait, at a higher cost. Uses the strongest model from the start, with more context and more agents in parallel. Budgets still apply.',['large','high',150000,16000,'off',200,10,'independent_model']],
+custom:['Custom','Your own policy. Change any setting below.']};
+const F=[['starting_model','Starting model','The biggest cost lever. A rejected task retries on the next model up.',{small:'Small',by_difficulty:'Match to difficulty',large:'Largest'}],
+['reasoning','Reasoning effort','More thinking uses more output tokens.',{low:'Low',medium:'Medium',high:'High'}],
+['max_context_tokens','Context limit (tokens per call)','Older steps are summarized at checkpoints once this is reached.',1000],
+['max_output_tokens','Output limit (tokens per call)','Set too low, answers get cut off and must be redone.',100],
+['batch','Batch processing','Cheaper, but results can take hours. For single-step calls.',{when_possible:'Whenever the deadline allows',flexible_only:'Only tasks marked flexible',off:'Off'}],
+['max_agents','Maximum agents at once','Changes speed and spending rate, not the cost of each task.',1],
+['task_budget_usd','Budget per task (USD)','The task stops and asks before going over.',0.01],
+['verification','Verification','Stricter checks cost tokens but catch bad work sooner.',{rules_first:'Rules, model only if unclear',rules_then_model:'Rules, then a small model',independent_model:'Independent strong model'}]];
+$('modes').insertAdjacentHTML('beforeend',Object.keys(M).map(k=>`<label class="m"><input type="radio" name="mode" id="m-${k}" value="${k}">${M[k][0]}</label>`).join(''));
+$('f').innerHTML=F.map(([k,l,h,o])=>`<div><label for="${k}">${l}</label>${typeof o=='object'?`<select id="${k}" aria-describedby="h-${k}">${Object.entries(o).map(([v,t])=>`<option value="${v}">${t}</option>`).join('')}</select>`:`<input type="number" id="${k}" min="${o}" step="any" inputmode="decimal" aria-describedby="h-${k}">`}<small id="h-${k}">${h}</small></div>`).join('');
+let st={mode:'balanced',v:M.balanced[2]};
+const policy=()=>JSON.stringify({mode:st.mode,...Object.fromEntries(F.map((x,i)=>[x[0],st.v[i]])),max_attempts:3,prompt_cache:true},null,2);
+const show=w=>{$('m-'+st.mode).checked=true;$('d').textContent=M[st.mode][1];if(w)F.forEach((x,i)=>$(x[0]).value=st.v[i]);$('j').textContent=policy()};
+const save=()=>{try{localStorage.setItem('policy',JSON.stringify(st))}catch{}};
+const ok=s=>s&&M[s.mode]&&Array.isArray(s.v)&&s.v.length===F.length;
+$('modes').addEventListener('change',e=>{const m=e.target.value;st={mode:m,v:M[m][2]||st.v};show(1);save()});
+$('f').addEventListener('input',e=>{const i=F.findIndex(x=>x[0]===e.target.id),n=typeof F[i][3]=='number',v=n?+e.target.value:e.target.value;if(n&&!(v>=F[i][3]))return;st={mode:'custom',v:st.v.map((x,k)=>k===i?v:x)};show();save()});
+$('f').addEventListener('change',()=>show(1));
+$('copy').addEventListener('click',async()=>{const b=$('copy');try{await navigator.clipboard.writeText(policy());b.textContent='Copied'}catch{document.querySelector('details').open=true;b.textContent='Select and copy below'}setTimeout(()=>b.textContent='Copy policy as JSON',2000)});
+try{const s=JSON.parse(localStorage.getItem('policy'));if(ok(s))st=s}catch{}
+show(1);
+const h=window.claude?.hot;h?.snapshot?.(()=>st);h?.ready?.(d=>{if(ok(d)){st=d;show(1)}});
+}</script></body></html>
