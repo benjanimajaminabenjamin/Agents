@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<title>Dispatch</title>
+<link rel="icon" href="/icon.svg">
+<link rel="preload" href="/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header id="top" hidden>
+  <a class="brand" href="#runs">Dispatch</a>
+  <nav aria-label="Main"><a href="#runs">Runs</a><a href="#agents">Agents</a><a href="#keys">Keys</a></nav>
+  <button class="quiet" id="signout" type="button">Sign out</button>
+</header>
+<p id="notice" role="status" hidden></p>
+<main id="main" tabindex="-1"></main>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<noscript>Dispatch needs JavaScript.</noscript>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

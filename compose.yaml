@@ -1,0 +1,25 @@
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    environment:
+      APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env (10 characters or more)}
+      APP_SECRET: ${APP_SECRET:?Set APP_SECRET in .env (openssl rand -hex 32)}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      TRUST_PROXY: "1"
+      TZ: ${TZ:-UTC}
+    volumes: [data:/data]
+    ports: ["127.0.0.1:3000:3000"]
+
+  # docker compose --profile https up -d   (needs DOMAIN in .env, pointed at this machine)
+  https:
+    image: caddy:2
+    profiles: [https]
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAIN:-localhost} --to app:3000
+    ports: ["80:80", "443:443"]
+    volumes: [caddy:/data]
+
+volumes: { data: {}, caddy: {} }
