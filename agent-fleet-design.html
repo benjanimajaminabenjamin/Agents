@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent fleet design</title>
+<meta name="claude:search" content="A one-page system design for managing and scaling autonomous AI agents: one summary paragraph beside a labeled architecture diagram showing the orchestrator, task queue, autoscaler, agent pool, gateway, verifier and human review. White and deep teal, like a printed bulletin. Also known as an agent orchestration or multi-agent architecture diagram.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Libre+Caslon+Text&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d1416);--ink:light-dark(#14161a,#e8eeee);--mute:light-dark(#4d565c,#a9b7b9);--teal:light-dark(#0b5d63,#6cc5c9);--on:light-dark(#fff,#0d1416);--rule:light-dark(#98a3a7,#566669)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Inter,system-ui,sans-serif}
+main{max-width:1240px;margin:auto;padding:clamp(28px,4vw,56px) max(4vw,16px)}
+h1{font:400 clamp(32px,4.4vw,48px)/1.08 "Libre Caslon Text",Georgia,serif;margin:0 0 28px;max-width:22ch;text-wrap:balance}
+.cols{display:grid;gap:36px}
+p{margin:0;max-width:66ch}
+figure{margin:0}.scroll{overflow-x:auto}
+svg{display:block;width:100%;min-width:620px;max-width:780px;height:auto;font-family:Inter,system-ui,sans-serif}
+figcaption{color:var(--mute);font-size:14px;margin-top:14px;max-width:66ch}
+@media(min-width:1000px){.cols{grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:64px}svg{margin-left:auto}}
+</style></head><body><main>
+<h1>Scale agents from the queue, control them at the gateway</h1>
+<div class="cols">
+<p>An orchestrator turns each goal into small tasks with a budget and a deadline, then places them on a durable queue. Interchangeable agents, each in its own sandbox, lease one task at a time and save checkpoints to a shared store, so a crashed agent’s work resumes elsewhere. An autoscaler sizes the pool from queue depth, within a spending cap. Agents never hold raw credentials: every tool and model call goes through a gateway that enforces permissions and rate limits, and holds risky actions for a person. A separate verifier checks each output, returns failures with feedback, and escalates after three attempts. Telemetry traces every step and its cost.</p>
+<figure><div class="scroll" tabindex="0" role="group" aria-label="Architecture diagram">
+<svg viewBox="0 0 720 690" role="img" aria-label="Goals flow through an orchestrator, a queue, an agent pool and a verifier to a result. An autoscaler sizes the pool from queue depth, and a gateway and human reviewer control risky actions.">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--ink)"/></marker>
+<marker id="t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--teal)"/></marker></defs>
+<g fill="none" stroke="var(--ink)" stroke-width="1.5">
+<path d="M360 580V625" marker-end="url(#a)"/>
+<path d="M360 60V110" marker-end="url(#a)"/><path d="M360 180V225" marker-end="url(#a)"/><path d="M360 290V340" marker-end="url(#a)"/><path d="M300 470V515" marker-end="url(#a)"/>
+<path d="M420 515V470" marker-end="url(#a)"/>
+<path d="M450 340V315H630V290" marker-end="url(#a)"/>
+<path d="M630 225V145H490" marker-end="url(#a)"/>
+<path d="M490 405H550" marker-end="url(#a)"/>
+<path d="M630 438V515" marker-start="url(#a)" marker-end="url(#a)"/>
+<path d="M490 547H550" marker-end="url(#a)"/>
+<path d="M250 470V492H90V515" marker-end="url(#a)"/></g>
+<g fill="none" stroke="var(--teal)" stroke-width="3"><path d="M230 257H90V300" marker-end="url(#t)"/><path d="M90 365V420H230" marker-end="url(#t)"/></g>
+<g fill="var(--bg)" stroke="var(--rule)" stroke-width="1.5">
+<rect x="230" y="10" width="260" height="50"/><rect x="230" y="110" width="260" height="70"/><rect x="230" y="225" width="260" height="65"/><rect x="230" y="515" width="260" height="65"/><rect x="230" y="625" width="260" height="50"/>
+<rect x="550" y="225" width="160" height="65"/><rect x="550" y="372" width="160" height="66"/><rect x="550" y="515" width="160" height="65"/><rect x="10" y="515" width="160" height="65"/></g>
+<g fill="var(--teal)"><rect x="230" y="340" width="260" height="130"/><rect x="10" y="300" width="160" height="65"/></g>
+<g fill="none" stroke="var(--on)" stroke-width="1.5"><rect x="246" y="408" width="50" height="46"/><rect x="305" y="408" width="50" height="46"/><rect x="364" y="408" width="50" height="46"/><rect x="423" y="408" width="50" height="46" stroke-dasharray="4 4"/></g>
+<g text-anchor="middle" font-size="16" font-weight="600" fill="var(--ink)">
+<text x="360" y="41">Goals</text><text x="360" y="141">Orchestrator</text><text x="360" y="253">Durable queue</text><text x="360" y="543">Verifier</text><text x="360" y="656">Result</text>
+<text x="630" y="253">State store</text><text x="630" y="400">Gateway</text><text x="630" y="543">Human review</text><text x="90" y="543">Telemetry</text>
+<g fill="var(--on)"><text x="360" y="368">Agent pool</text><text x="90" y="328">Autoscaler</text></g></g>
+<g text-anchor="middle" font-size="13" fill="var(--mute)">
+<text x="360" y="163">plans tasks, sets budgets</text><text x="360" y="274">by priority and skill</text><text x="360" y="564">tests, policy, evals</text>
+<text x="630" y="274">checkpoints, memory</text><text x="630" y="422">tools and models</text><text x="630" y="564">approve or redirect</text><text x="90" y="564">traces, cost, alerts</text>
+<g fill="var(--on)"><text x="360" y="390">one sandbox per agent</text><text x="90" y="349">capped by budget</text><text x="271" y="435">agent</text><text x="330" y="435">agent</text><text x="389" y="435">agent</text><text x="448" y="435">+ n</text></g></g>
+<g font-size="13" fill="var(--ink)">
+<text x="370" y="90">submit</text><text x="370" y="207">enqueues tasks</text><text x="350" y="320" text-anchor="end">leases a task</text><text x="310" y="498">submits</text><text x="430" y="498">returns failures</text><text x="370" y="607">passes</text>
+<text x="540" y="308" text-anchor="middle">saves progress</text><text x="560" y="137" text-anchor="middle">reads progress</text><text x="520" y="396" text-anchor="middle">calls</text><text x="620" y="466" text-anchor="end">risky actions</text><text x="520" y="539" text-anchor="middle">3 fails</text><text x="165" y="485" text-anchor="middle">emits traces</text></g>
+<g font-size="13" font-weight="600" fill="var(--teal)"><text x="160" y="247" text-anchor="middle">reports depth</text><text x="165" y="410" text-anchor="middle">resizes pool</text></g>
+</svg></div>
+<figcaption>The teal loop is what scales: queue depth drives the number of agents. As load grows, partition the queue, state store and gateway so none becomes the bottleneck.</figcaption></figure>
+</div></main></body></html>
